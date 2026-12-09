@@ -19,6 +19,22 @@ document.documentElement.lang = currentLanguage;
 export function getLanguage(): Language { return currentLanguage; }
 
 const russian: Record<string, string> = {
+  "Budget": "Бюджет",
+  "My budget": "Мой бюджет",
+  "Team budget": "Бюджет группы",
+  "Only you see this budget. It includes your personal expenses and your share of team purchases.": "Этот бюджет виден только вам. Из доходов вычитаются ваши личные расходы и ваша доля в покупках группы.",
+  "Everyone in the team can see and edit shared income. Only shared purchases are deducted.": "Все участники группы могут видеть и менять общие доходы. Из них вычитаются только общие расходы.",
+  "Income": "Доходы",
+  "Remaining this month": "Остаток за месяц",
+  "Remaining overall": "Остаток за всё время",
+  "Income this month": "Доходы за месяц",
+  "Add income": "Добавить доход",
+  "Income source (optional)": "Источник дохода (необязательно)",
+  "No income recorded for this month.": "За этот месяц доходов пока нет.",
+  "Could not load the budget.": "Не удалось загрузить бюджет.",
+  "Could not update income. Please try again.": "Не удалось сохранить изменения. Попробуйте ещё раз.",
+  "Delete this income entry?": "Удалить эту запись о доходе?",
+  "Enter a positive amount.": "Введите сумму больше нуля.",
   "Shared expenses": "Общие расходы",
   "Personal expenses": "Личные расходы",
   "Expense type": "Тип расходов",

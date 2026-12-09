@@ -2,6 +2,7 @@ import { Suspense, useLayoutEffect, useRef, useState } from "react";
 import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
 import { AppShell, PageTitle } from "../components/Layout";
 import { BalancesTab } from "../components/BalancesTab";
+import { BudgetTab } from "../components/BudgetTab";
 import { SpendingTab } from "../components/SpendingTab";
 import { ExpensesTab } from "../components/ExpensesTab";
 import { PeopleTab } from "../components/PeopleTab";
@@ -19,6 +20,7 @@ const TABS = [
   { id: "balances", label: "Balances" },
   { id: "expenses", label: "Expenses" },
   { id: "spending", label: "Spending" },
+  { id: "budget", label: "Budget" },
   { id: "prices", label: "Prices" },
   { id: "people", label: "People" },
   { id: "categories", label: "Categories" },
@@ -128,12 +130,12 @@ export default function TeamDetailPage() {
     return <Navigate to={expensesPath(team.data)} replace />;
   }
 
-  if (team.data.parent_team_id && active === "spending") {
-    return <Navigate to={`/teams/${team.data.parent_team_id}?tab=spending`} replace />;
+  if (team.data.parent_team_id && (active === "spending" || active === "budget")) {
+    return <Navigate to={`/teams/${team.data.parent_team_id}?tab=${active}`} replace />;
   }
 
   const expenseTeam = personal ? personalTeam.data : team.data;
-  const addPath = expenseTeam ? `/teams/${expenseTeam.id}/expenses/new` : null;
+  const addPath = expenseTeam && active !== "budget" ? `/teams/${expenseTeam.id}/expenses/new` : null;
   const addLabel = t(personal || team.data.is_personal ? "Add personal expense" : "Add expense");
   const back = team.data.is_personal
     ? { to: expensesPath(team.data), label: t("Personal expenses") }
@@ -184,6 +186,7 @@ export default function TeamDetailPage() {
         </div>
       )}
       {active === "spending" && <SpendingTab team={team.data} />}
+      {active === "budget" && <BudgetTab key={teamId} team={team.data} />}
       {active === "prices" && (
         <Suspense fallback={<Card className="p-5"><Skeleton className="h-48 w-full" /></Card>}>
           <PricesTab team={team.data} />

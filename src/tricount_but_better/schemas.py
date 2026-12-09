@@ -13,7 +13,15 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    StringConstraints,
+    computed_field,
+    model_validator,
+)
 
 from .models import ExpenseSource, NotificationKind, ReceiptStatus, SplitMode, TeamRole
 
@@ -668,6 +676,32 @@ class DailySpendingOut(BaseModel):
     date: date
     total: int
     expense_count: int
+
+
+class BudgetIncomeIn(BaseModel):
+    title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=160)] = ""
+    amount: int = Field(strict=True, gt=0, le=2**53 - 1)
+    received_at: date
+
+
+class BudgetIncomeOut(BudgetIncomeIn, ORMModel):
+    id: uuid.UUID
+
+
+class BudgetTotals(BaseModel):
+    income: int
+    spent: int
+
+    @computed_field
+    @property
+    def remaining(self) -> int:
+        return self.income - self.spent
+
+
+class BudgetOut(BaseModel):
+    month: BudgetTotals
+    overall: BudgetTotals
+    entries: list[BudgetIncomeOut]
 
 
 class SpendingOut(BaseModel):

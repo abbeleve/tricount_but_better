@@ -54,6 +54,25 @@ export interface Category {
   is_archived: boolean;
 }
 
+export interface BudgetIncome {
+  id: string;
+  title: string;
+  amount: number;
+  received_at: string;
+}
+
+export interface BudgetTotals {
+  income: number;
+  spent: number;
+  remaining: number;
+}
+
+export interface Budget {
+  month: BudgetTotals;
+  overall: BudgetTotals;
+  entries: BudgetIncome[];
+}
+
 export interface Share {
   user_id: string;
   amount: number;

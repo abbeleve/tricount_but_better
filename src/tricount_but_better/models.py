@@ -314,6 +314,20 @@ class ShopPrice(Base):
     shop: Mapped[Shop] = relationship()
 
 
+class BudgetIncome(Base):
+    __tablename__ = "budget_incomes"
+    __table_args__ = (
+        Index("ix_budget_income_team_date", "team_id", "received_at"),
+        CheckConstraint("amount > 0", name="ck_budget_income_positive"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    team_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("teams.id", ondelete="CASCADE"))
+    title: Mapped[str] = mapped_column(String(160))
+    amount: Mapped[int] = mapped_column(BigInteger)
+    received_at: Mapped[date] = mapped_column(Date)
+
+
 class PlannedExpense(Base):
     """A shopping list awaiting a purchase; it has no ledger shares."""
 

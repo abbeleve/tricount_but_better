@@ -41,6 +41,12 @@ Photograph the receipt, and a vision model reads it into editable line items.
 - **Spending analytics** — the Spending section in each team shows this week/month/year against the full previous period, a comparison chart, and history grouped by week, month, or year. **By person** works like the comparison chart — a week by day, a month by day or a year by month, with the same navigation — and counts either what was spent on each member, whoever paid (**Who it was for**, the default), or what they paid themselves (**Who paid**). **Everyone** draws a line per member; choosing one person shows their period against their previous one. Below, everyone's amount and part of the team total for the period; tap a name to show only that person. Weeks start on Monday; totals use purchase dates and include refunds, excluding plans and paybacks.
 - **Planned purchases** — keep a shopping list with optional prices. Finish the
   purchase through the expense form; plans do not affect balances.
+- **Budget** — add dated income and see income minus expenses for any calendar
+  month and for all time. **My budget** is private to you within this team: it
+  deducts your personal purchases and your share of shared expenses, regardless
+  of who paid. **Team budget** uses only shared income and shared expenses.
+  Refunds reduce spending; plans and paybacks are excluded. Recording income
+  does not change anyone's debts.
 - **Shops and prices** — say where an expense was bought, and every line's
   price is remembered for that shop. A scanned receipt is matched to one of the
   team's shops by the name it prints (or the model recognises it); an unknown

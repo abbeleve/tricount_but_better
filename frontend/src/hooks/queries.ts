@@ -4,6 +4,8 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { api } from "../lib/api";
 import type {
   Balances,
+  Budget,
+  BudgetIncome,
   Category,
   CategoryTotal,
   Expense,
@@ -35,6 +37,7 @@ export const keys = {
   team: (id: string) => ["team", id] as const,
   members: (id: string) => ["team", id, "members"] as const,
   balances: (id: string) => ["team", id, "balances"] as const,
+  budget: (id: string) => ["team", id, "budget"] as const,
   categories: (id: string) => ["team", id, "categories"] as const,
   categoryTotals: (id: string) => ["team", id, "category-totals"] as const,
   spending: (id: string) => ["team", id, "spending"] as const,
@@ -122,6 +125,30 @@ export const useSpending = (teamId: string) =>
     queryFn: ({ signal }) => api<Spending>(`/teams/${teamId}/spending`, { signal }),
   });
 
+export const useBudget = (ledger: TeamDetail, month: string) =>
+  useQuery({
+    queryKey: [...keys.budget(ledger.parent_team_id ?? ledger.id), ledger.id, month],
+    queryFn: ({ signal }) => api<Budget>(`/teams/${ledger.id}/budget?month=${month}-01`, { signal }),
+  });
+
+export function useIncomeActions(ledger: TeamDetail) {
+  const client = useQueryClient();
+  const path = `/teams/${ledger.id}/budget/income`;
+  const refresh = () => client.invalidateQueries({
+    queryKey: [...keys.budget(ledger.parent_team_id ?? ledger.id), ledger.id],
+  });
+  const save = useMutation({
+    mutationFn: ({ id, ...body }: Omit<BudgetIncome, "id"> & { id?: string }) =>
+      api<BudgetIncome>(id ? `${path}/${id}` : path, { method: id ? "PUT" : "POST", body }),
+    onSuccess: refresh,
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => api<void>(`${path}/${id}`, { method: "DELETE" }),
+    onSuccess: refresh,
+  });
+  return { save, remove };
+}
+
 export const usePeopleSpending = (teamId: string) =>
   useQuery({
     queryKey: keys.peopleSpending(teamId),
@@ -166,7 +193,10 @@ export function useTeamInvalidation(teamId: string) {
   return () => {
     client.invalidateQueries({ queryKey: ["team", teamId] });
     const parentId = client.getQueryData<TeamDetail>(keys.team(teamId))?.parent_team_id;
-    if (parentId) client.invalidateQueries({ queryKey: keys.spending(parentId) });
+    if (parentId) {
+      client.invalidateQueries({ queryKey: keys.spending(parentId) });
+      client.invalidateQueries({ queryKey: keys.budget(parentId) });
+    }
     client.invalidateQueries({ queryKey: keys.teams });
   };
 }
