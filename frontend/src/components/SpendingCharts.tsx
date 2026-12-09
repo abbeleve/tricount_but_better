@@ -6,7 +6,9 @@ import { chartDomain, spendingChange, type SpendingBucket, type SpendingPeriod }
 import { compactMoney, periodLabel, spendingDate } from "../lib/spending-format";
 import { cx } from "./ui";
 
-function bucketLabel(bucket: SpendingBucket, period: SpendingPeriod, language: string) {
+type ChartBucket = Pick<SpendingBucket, "start" | "total">;
+
+function bucketLabel(bucket: ChartBucket, period: SpendingPeriod, language: string) {
   return period === "year"
     ? spendingDate(bucket.start, language, { day: undefined, month: "short" })
     : period === "week"
@@ -31,7 +33,7 @@ function useChartWidth() {
 }
 
 /** Readout date for a bucket: the day, or the month of a year. */
-function bucketDate(bucket: SpendingBucket, period: SpendingPeriod, language: string) {
+function bucketDate(bucket: ChartBucket, period: SpendingPeriod, language: string) {
   return spendingDate(bucket.start, language, period === "year" ? { day: undefined, month: "long", year: "numeric" } : { year: "numeric" });
 }
 
@@ -210,24 +212,16 @@ export function SpendingHistoryChart({ buckets, period, currency, onSelect }: {
   );
 }
 
-export interface PersonLine {
+interface ChartLine {
   id: string;
   name: string;
   color: string;
-  buckets: SpendingBucket[];
+  buckets: ChartBucket[];
 }
 
-/**
- * One line per person over the days (or, for a year, months) of one period,
- * drawn like the comparison chart and on one shared scale.
- *
- * Identity is the line's hue, and never only that: the legend names every
- * line, and the readout lists each person's amount for the chosen day.
- * Choosing a name in the legend asks the caller to show that person alone.
- */
-export function PeopleSpendingChart({ lines, period, currency, label, onPick }: {
-  lines: PersonLine[]; period: SpendingPeriod; currency: string; label: string;
-  onPick: (id: string) => void;
+export function TimeSeriesChart({ lines, period, currency, label, onPick, stepped = false, hint }: {
+  lines: ChartLine[]; period: SpendingPeriod; currency: string; label: string;
+  onPick?: (id: string) => void; stepped?: boolean; hint?: string;
 }) {
   const { t, language } = useI18n();
   const columns = lines[0]?.buckets ?? [];
@@ -245,7 +239,7 @@ export function PeopleSpendingChart({ lines, period, currency, label, onPick }: 
   const ticks = Array.from({ length: 4 }, (_, i) => min + (max - min) * i / 3);
   const step = period === "month" ? 5 : period === "year" && chartWidth < 480 ? 3 : 1;
   const column = columns[selected];
-  const value = (bucket: SpendingBucket | undefined) => !bucket ? t("No matching day")
+  const value = (bucket: ChartBucket | undefined) => !bucket ? t("No matching day")
     : bucket.total === null ? t("Not yet") : formatMoney(bucket.total, currency);
 
   return (
@@ -253,11 +247,11 @@ export function PeopleSpendingChart({ lines, period, currency, label, onPick }: 
       <div className="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-[12px] text-muted">
         <ul className="flex flex-wrap items-center gap-x-1 gap-y-1" aria-label={t("Legend")}>
           {lines.map((line) => <li key={line.id} className="min-w-0">
-            <button type="button" onClick={() => onPick(line.id)} aria-label={t("Show only {name}", { name: line.name })}
+            {onPick ? <button type="button" onClick={() => onPick(line.id)} aria-label={t("Show only {name}", { name: line.name })}
               className="inline-flex min-w-0 items-center gap-2 rounded-control px-1.5 py-1 hover:bg-surface-2 hover:text-body">
               <span className="h-0.5 w-5 shrink-0 rounded-full" style={{ background: line.color }} />
               <span className="truncate">{line.name}</span>
-            </button>
+            </button> : <span>{line.name}</span>}
           </li>)}
         </ul>
         <span>{currency} · {t(period === "year" ? "Monthly totals" : "Daily totals")}</span>
@@ -274,8 +268,11 @@ export function PeopleSpendingChart({ lines, period, currency, label, onPick }: 
           {min < 0 && <line x1={left} x2={right} y1={y(0)} y2={y(0)} stroke="var(--border-strong)" />}
           {lines.map((line) => {
             const points = line.buckets.flatMap((b, i) => b.total === null ? [] : [{ x: x(i), y: y(b.total) }]);
+            const path = stepped
+              ? points.map((point, index) => index ? `H${point.x} V${point.y}` : `M${point.x},${point.y}`).join(" ")
+              : smoothChartPath(points);
             return <g key={line.id}>
-              <path d={smoothChartPath(points)} fill="none" stroke={line.color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+              <path d={path} fill="none" stroke={line.color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
               {points.length === 1 && <circle cx={points[0].x} cy={points[0].y} r="3" fill={line.color} />}
             </g>;
           })}
@@ -309,7 +306,7 @@ export function PeopleSpendingChart({ lines, period, currency, label, onPick }: 
           </li>)}
         </ul>
       </div>}
-      <p className="mt-2 text-[11px] text-muted">{t("Tap or focus a point to see exact amounts. Future dates are left blank.")}</p>
+      <p className="mt-2 text-[11px] text-muted">{hint ?? t("Tap or focus a point to see exact amounts. Future dates are left blank.")}</p>
     </div>
   );
 }

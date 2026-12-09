@@ -44,7 +44,9 @@ Photograph the receipt, and a vision model reads it into editable line items.
 - **Budget** — add dated income and see income minus expenses for any calendar
   month and for all time. **My budget** is private to you within this team: it
   deducts your personal purchases and your share of shared expenses, regardless
-  of who paid. **Team budget** uses only shared income and shared expenses.
+  of who paid. Compare income and expenses across the six months ending with
+  the selected month, or inspect the running balance for each day of that month.
+  Legacy team income is retained but neither shown nor included in personal budgets.
   Refunds reduce spending; plans and paybacks are excluded. Recording income
   does not change anyone's debts.
 - **Shops and prices** — say where an expense was bought, and every line's

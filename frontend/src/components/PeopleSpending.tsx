@@ -11,7 +11,7 @@ import {
 import { periodLabel, spendingDate } from "../lib/spending-format";
 import type { TeamDetail } from "../lib/types";
 import { PeriodPicker, Segmented } from "./Segmented";
-import { PeopleSpendingChart, SpendingChange, SpendingComparisonChart } from "./SpendingCharts";
+import { TimeSeriesChart, SpendingChange, SpendingComparisonChart } from "./SpendingCharts";
 import { Button, Card, ErrorState, Money, Skeleton, cx } from "./ui";
 
 const MEASURES = { paid: "Who paid", share: "Who it was for" };
@@ -124,7 +124,7 @@ export function PeopleSpending({ team }: { team: TeamDetail }) {
       ? <SpendingComparisonChart key={`${chosen.id}-${measure}-${period}-${start}`} current={chosen.buckets}
         previous={periodBuckets(chosen.days, period, previousStart, today)} currency={currency} period={period}
         color={chosen.color} label={t("Spending by person")} />
-      : <PeopleSpendingChart key={`${measure}-${period}-${start}`} lines={lines} period={period} currency={currency}
+      : <TimeSeriesChart key={`${measure}-${period}-${start}`} lines={lines} period={period} currency={currency}
         label={t("Spending by person")} onPick={setPerson} />}
 
     <div className="mt-5 border-t border-line pt-4">

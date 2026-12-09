@@ -67,10 +67,17 @@ export interface BudgetTotals {
   remaining: number;
 }
 
+export interface BudgetDay {
+  date: string;
+  income: number;
+  spent: number;
+}
+
 export interface Budget {
   month: BudgetTotals;
   overall: BudgetTotals;
   entries: BudgetIncome[];
+  history: BudgetDay[];
 }
 
 export interface Share {

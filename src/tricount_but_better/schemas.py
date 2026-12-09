@@ -698,10 +698,17 @@ class BudgetTotals(BaseModel):
         return self.income - self.spent
 
 
+class BudgetDay(BaseModel):
+    date: date
+    income: int
+    spent: int
+
+
 class BudgetOut(BaseModel):
     month: BudgetTotals
     overall: BudgetTotals
     entries: list[BudgetIncomeOut]
+    history: list[BudgetDay]
 
 
 class SpendingOut(BaseModel):

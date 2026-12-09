@@ -1,21 +1,31 @@
-"""Income and remaining funds for one shared or personal ledger."""
+"""Income, expense shares and cash flow for a personal ledger."""
 
 import calendar
 import uuid
 from datetime import date
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, status
-from sqlalchemy import case, func, select
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import func, literal, select, union_all
 
-from ..deps import DbSession, Membership, TeamDep
-from ..models import BudgetIncome, Expense, ExpenseShare, TeamMember
-from ..schemas import BudgetIncomeIn, BudgetIncomeOut, BudgetOut, BudgetTotals
+from ..deps import DbSession, TeamDep
+from ..models import BudgetIncome, Expense, ExpenseShare, Team, TeamMember
+from ..schemas import BudgetDay, BudgetIncomeIn, BudgetIncomeOut, BudgetOut, BudgetTotals
 
 router = APIRouter(prefix="/teams/{team_id}/budget", tags=["budget"])
 
 
+def _personal_ledger(team: TeamDep) -> Team:
+    if team.personal_owner_id is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "personal budget not found")
+    return team
+
+
+PersonalLedger = Annotated[Team, Depends(_personal_ledger)]
+
+
 @router.get("", response_model=BudgetOut)
-def get_budget(month: date, team: TeamDep, session: DbSession) -> BudgetOut:
+def get_budget(month: date, team: PersonalLedger, session: DbSession) -> BudgetOut:
     """The client supplies a local calendar date within the selected month."""
     first = month.replace(day=1)
     last = month.replace(day=calendar.monthrange(month.year, month.month)[1])
@@ -24,31 +34,42 @@ def get_budget(month: date, team: TeamDep, session: DbSession) -> BudgetOut:
         .where(BudgetIncome.team_id == team.id, BudgetIncome.received_at.between(first, last))
         .order_by(BudgetIncome.received_at.desc(), BudgetIncome.id)
     ).all()
-    all_income = (
-        session.scalar(select(func.sum(BudgetIncome.amount)).where(BudgetIncome.team_id == team.id))
-        or 0
+    parent = select(TeamMember.team_id).where(
+        TeamMember.team_id == team.parent_team_id, TeamMember.user_id == team.personal_owner_id
     )
-
-    amount = Expense.total if team.personal_owner_id is None else ExpenseShare.amount
-    spending = select(
-        func.sum(case((Expense.spent_at.between(first, last), amount), else_=0)),
-        func.sum(amount),
-    ).select_from(Expense)
-    if team.personal_owner_id is None:
-        spending = spending.where(Expense.team_id == team.id)
-    else:
-        parent = select(TeamMember.team_id).where(
-            TeamMember.team_id == team.parent_team_id, TeamMember.user_id == team.personal_owner_id
-        )
-        spending = spending.join(ExpenseShare, ExpenseShare.expense_id == Expense.id).where(
+    flows = union_all(
+        select(
+            BudgetIncome.received_at.label("day"),
+            BudgetIncome.amount.label("income"),
+            literal(0).label("spent"),
+        ).where(BudgetIncome.team_id == team.id),
+        select(Expense.spent_at, literal(0), ExpenseShare.amount)
+        .join(ExpenseShare, ExpenseShare.expense_id == Expense.id)
+        .where(
             ExpenseShare.user_id == team.personal_owner_id,
             (Expense.team_id == team.id) | Expense.team_id.in_(parent),
-        )
-    month_spent, all_spent = session.execute(spending).one()
+        ),
+    ).subquery()
+    sums = select(func.sum(flows.c.income), func.sum(flows.c.spent))
+    all_income, all_spent = session.execute(sums).one()
+    first_month_index = max(0, (first.year - 1) * 12 + first.month - 1 - 5)
+    year_offset, month_offset = divmod(first_month_index, 12)
+    history_start = date(year_offset + 1, month_offset + 1, 1)
+    rows = session.execute(
+        sums.add_columns(flows.c.day)
+        .where(flows.c.day.between(history_start, last))
+        .group_by(flows.c.day)
+        .order_by(flows.c.day)
+    )
+    history = [BudgetDay(date=day, income=income, spent=spent) for income, spent, day in rows]
+    selected = [day for day in history if day.date >= first]
     return BudgetOut(
-        month=BudgetTotals(income=sum(entry.amount for entry in entries), spent=month_spent or 0),
-        overall=BudgetTotals(income=all_income, spent=all_spent or 0),
+        month=BudgetTotals(
+            income=sum(day.income for day in selected), spent=sum(day.spent for day in selected)
+        ),
+        overall=BudgetTotals(income=all_income or 0, spent=all_spent or 0),
         entries=[BudgetIncomeOut.model_validate(entry) for entry in entries],
+        history=history,
     )
 
 
@@ -60,8 +81,8 @@ def _entry(session: DbSession, team_id: uuid.UUID, income_id: uuid.UUID) -> Budg
 
 
 @router.post("/income", response_model=BudgetIncomeOut, status_code=status.HTTP_201_CREATED)
-def add_income(payload: BudgetIncomeIn, membership: Membership, session: DbSession) -> BudgetIncome:
-    entry = BudgetIncome(team_id=membership.team_id, **payload.model_dump())
+def add_income(payload: BudgetIncomeIn, team: PersonalLedger, session: DbSession) -> BudgetIncome:
+    entry = BudgetIncome(team_id=team.id, **payload.model_dump())
     session.add(entry)
     session.commit()
     return entry
@@ -69,9 +90,9 @@ def add_income(payload: BudgetIncomeIn, membership: Membership, session: DbSessi
 
 @router.put("/income/{income_id}", response_model=BudgetIncomeOut)
 def edit_income(
-    income_id: uuid.UUID, payload: BudgetIncomeIn, membership: Membership, session: DbSession
+    income_id: uuid.UUID, payload: BudgetIncomeIn, team: PersonalLedger, session: DbSession
 ) -> BudgetIncome:
-    entry = _entry(session, membership.team_id, income_id)
+    entry = _entry(session, team.id, income_id)
     entry.title = payload.title
     entry.amount = payload.amount
     entry.received_at = payload.received_at
@@ -80,6 +101,6 @@ def edit_income(
 
 
 @router.delete("/income/{income_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_income(income_id: uuid.UUID, membership: Membership, session: DbSession) -> None:
-    session.delete(_entry(session, membership.team_id, income_id))
+def delete_income(income_id: uuid.UUID, team: PersonalLedger, session: DbSession) -> None:
+    session.delete(_entry(session, team.id, income_id))
     session.commit()

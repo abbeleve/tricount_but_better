@@ -4,20 +4,21 @@ import { todayLocal } from "../lib/dates";
 import { useI18n } from "../lib/i18n";
 import { formatMoney, toMajorString, toMinor } from "../lib/money";
 import type { BudgetIncome, BudgetTotals, TeamDetail } from "../lib/types";
-import { Segmented } from "./Segmented";
+import { BudgetCharts } from "./BudgetCharts";
 import { Button, Card, ErrorState, Field, FormError, Input, Money, MoneyInput, Skeleton, cx } from "./ui";
 
-function Summary({ label, totals, currency }: { label: string; totals: BudgetTotals; currency: string }) {
+function Summary({ label, hint, totals, currency, signed = false }: { label: string; hint: string; totals: BudgetTotals; currency: string; signed?: boolean }) {
   const { t } = useI18n();
   return <Card className="min-w-0 p-4">
     <h3 className="text-sm font-medium text-muted">{label}</h3>
     <p className={cx("tabular my-2 break-words text-2xl font-semibold", totals.remaining < 0 && "text-negative")}>
-      {formatMoney(totals.remaining, currency)}
+      {formatMoney(totals.remaining, currency, { signed })}
     </p>
     <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
       <dt className="text-muted">{t("Income")}</dt><dd className="text-right"><Money minor={totals.income} currency={currency} /></dd>
       <dt className="text-muted">{t("Expenses")}</dt><dd className="text-right"><Money minor={totals.spent} currency={currency} /></dd>
     </dl>
+    <p className="mt-3 text-xs text-muted">{hint}</p>
   </Card>;
 }
 
@@ -74,17 +75,18 @@ function LedgerBudget({ ledger, month, setMonth }: { ledger: TeamDetail; month: 
 
   return <>
     <div className="grid gap-3 sm:grid-cols-2">
-      <Summary label={t("Remaining this month")} totals={budget.data.month} currency={ledger.currency} />
-      <Summary label={t("Remaining overall")} totals={budget.data.overall} currency={ledger.currency} />
+      <Summary label={t("Monthly net change")} hint={t("This month’s income minus its expenses. Previous months are not carried over.")} totals={budget.data.month} currency={ledger.currency} signed />
+      <Summary label={t("Remaining overall")} hint={t("All recorded income minus all expenses, regardless of the month selected.")} totals={budget.data.overall} currency={ledger.currency} />
     </div>
+    {editing === null && <div className="flex justify-end"><Button onClick={() => setEditing("new")}>{t("Add income")}</Button></div>}
+    {editing === "new" && <Card><IncomeForm ledger={ledger} actions={actions} month={month} onClose={close} onSaved={saved} /></Card>}
+    <BudgetCharts history={budget.data.history} month={month} currency={ledger.currency} />
     <section>
       <div className="mb-2 flex items-center justify-between gap-2 px-1">
         <h3 className="font-medium text-body">{t("Income this month")}</h3>
-        {editing === null && <Button onClick={() => setEditing("new")}>{t("Add income")}</Button>}
       </div>
       <Card className="divide-y divide-line">
-        {editing === "new" && <IncomeForm ledger={ledger} actions={actions} month={month} onClose={close} onSaved={saved} />}
-        {!budget.data.entries.length && editing === null && <p className="p-4 text-sm text-muted">{t("No income recorded for this month.")}</p>}
+        {!budget.data.entries.length && <p className="p-4 text-sm text-muted">{t("No income recorded for this month.")}</p>}
         {budget.data.entries.map((entry) => editing === entry.id
           ? <IncomeForm key={entry.id} ledger={ledger} actions={actions} entry={entry} month={month} onClose={close} onSaved={saved} />
           : <div key={entry.id} className="flex flex-wrap items-center gap-3 p-4">
@@ -101,22 +103,19 @@ function LedgerBudget({ ledger, month, setMonth }: { ledger: TeamDetail; month: 
 
 export function BudgetTab({ team }: { team: TeamDetail }) {
   const { t } = useI18n();
-  const [scope, setScope] = useState<"personal" | "shared">("personal");
   const [month, setMonth] = useState(() => todayLocal().slice(0, 7));
-  const personal = usePersonalTeam(team.id, scope === "personal");
-  const ledger = scope === "personal" ? personal.data : team;
+  const personal = usePersonalTeam(team.id, true);
+  const ledger = personal.data;
   return <div className="grid gap-4">
     <div className="flex flex-wrap items-end justify-between gap-3">
-      <Segmented value={scope} onChange={setScope} label={t("Budget")} options={[
-        { value: "personal", label: t("My budget") }, { value: "shared", label: t("Team budget") },
-      ]} />
+      <div className="max-w-xl">
+        <h2 className="text-base font-semibold">{t("My budget")}</h2>
+        <p className="mt-1 text-sm text-muted">{t("Only you see this budget. It includes your personal expenses and your share of team purchases.")}</p>
+      </div>
       <Field label={t("Month")}>{(id) => <Input id={id} type="month" min="0001-01" max="9999-12" value={month} onChange={(event) => {
         if (event.target.value && event.target.validity.valid) setMonth(event.target.value);
       }} />}</Field>
     </div>
-    <p className="px-1 text-sm text-muted">{t(scope === "personal"
-      ? "Only you see this budget. It includes your personal expenses and your share of team purchases."
-      : "Everyone in the team can see and edit shared income. Only shared purchases are deducted.")}</p>
     {ledger ? <LedgerBudget key={`${ledger.id}:${month}`} ledger={ledger} month={month} setMonth={setMonth} />
       : personal.isError ? <Card><ErrorState message={t("Could not load the budget.")} onRetry={() => personal.refetch()} /></Card>
       : <Card className="p-4"><Skeleton className="h-48 w-full" /></Card>}
