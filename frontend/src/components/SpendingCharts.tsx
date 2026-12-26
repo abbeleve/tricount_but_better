@@ -1,9 +1,12 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useI18n } from "../lib/i18n";
 import { exponentFor, formatMoney } from "../lib/money";
 import { smoothChartPath } from "../lib/chart-path";
-import { chartDomain, spendingChange, type SpendingBucket, type SpendingPeriod } from "../lib/spending";
+import {
+  chartDomain, spendingChange, type SpendingBucket, type SpendingMeasure, type SpendingPeriod, type SpendingScope,
+} from "../lib/spending";
 import { compactMoney, periodLabel, spendingDate } from "../lib/spending-format";
+import { SpendingDetails } from "./SpendingDetails";
 import { cx } from "./ui";
 
 function bucketLabel(bucket: SpendingBucket, period: SpendingPeriod, language: string) {
@@ -35,6 +38,30 @@ function bucketDate(bucket: SpendingBucket, period: SpendingPeriod, language: st
   return spendingDate(bucket.start, language, period === "year" ? { day: undefined, month: "long", year: "numeric" } : { year: "numeric" });
 }
 
+/** Hover previews a point. Once chosen, keep it while the pointer moves to the details. */
+function useChartSelection(columns: SpendingBucket[], pinSelection: boolean) {
+  const [selected, setSelected] = useState(Math.max(0, columns.filter((b) => b.total !== null).length - 1));
+  const pinned = useRef(false);
+  function pointEvents(index: number) {
+    const choose = () => {
+      pinned.current = pinSelection;
+      setSelected(index);
+    };
+    return {
+      onMouseEnter: () => { if (!pinned.current) setSelected(index); },
+      onFocus: choose,
+      onClick: choose,
+      onKeyDown: (event: KeyboardEvent<SVGRectElement>) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          choose();
+        }
+      },
+    };
+  }
+  return { selected, pointEvents };
+}
+
 /** How this period compares with the last, as a coloured badge. */
 export function SpendingChange({ current, previous }: { current: number; previous: number }) {
   const { t, language } = useI18n();
@@ -53,8 +80,10 @@ export function SpendingChange({ current, previous }: { current: number; previou
   </span>;
 }
 
-export function SpendingComparisonChart({ current, previous, currency, period, label, color = "var(--chart-spending)" }: {
+export function SpendingComparisonChart({ current, previous, currency, scope, period, label, color = "var(--chart-spending)" }: {
   current: SpendingBucket[]; previous: SpendingBucket[]; currency: string; period: SpendingPeriod;
+  /** Only spending charts have receipts to open. Savings share this renderer. */
+  scope?: SpendingScope;
   /** What the chart shows, for its accessible name; spending by default. */
   label?: string;
   /** The selected period's hue; a person's own when the chart is about one person. */
@@ -63,8 +92,7 @@ export function SpendingComparisonChart({ current, previous, currency, period, l
   const { t, language } = useI18n();
   const title = label ?? t("Spending comparison chart");
   const id = useId().replace(/:/g, "");
-  const initialSelected = Math.max(0, current.filter((b) => b.total !== null).length - 1);
-  const [selected, setSelected] = useState(initialSelected);
+  const { selected, pointEvents } = useChartSelection(current, !!scope);
   const [scroller, chartWidth] = useChartWidth();
   const count = Math.max(current.length, previous.length);
   const values = [...current, ...previous].map((b) => b.total);
@@ -131,22 +159,27 @@ export function SpendingComparisonChart({ current, previous, currency, period, l
                   width={(right - left) / (count - 1)} height={bottom - top} fill="transparent"
                   role="button" tabIndex={0} aria-pressed={selected === i}
                   aria-label={`${bucketLabel(bucket, period, language)}: ${t("Selected period")} ${value(current[i])}; ${t("Previous period")} ${value(previous[i])}`}
-                  className="cursor-pointer [&:focus:not(:focus-visible)]:outline-none" onMouseEnter={() => setSelected(i)} onFocus={() => setSelected(i)} onClick={() => setSelected(i)}
-                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelected(i); } }} />
+                  className="cursor-pointer [&:focus:not(:focus-visible)]:outline-none" {...pointEvents(i)} />
               </g>
             );
           })}
         </svg>
       </div>
       <div className="mt-3 grid gap-2 rounded-control bg-surface-2 px-3 py-2.5 text-[12px] sm:grid-cols-2" aria-live="polite" aria-atomic="true">
-        <p className="min-w-0 text-muted"><span className="mr-2 inline-block size-2 rounded-full" style={{ background: color }} />
-          {a ? bucketDate(a, period, language) : t("No matching day")}
-          <span className="ml-2 tabular font-medium text-body">{value(a)}</span>
-        </p>
-        <p className="min-w-0 text-muted"><span className="mr-2 inline-block w-3 border-t-2 border-dashed border-muted" />
-          {b ? bucketDate(b, period, language) : t("No matching day")}
-          <span className="ml-2 tabular font-medium text-body">{value(b)}</span>
-        </p>
+        {[a, b].map((bucket, i) => {
+          const date = bucket ? bucketDate(bucket, period, language) : t("No matching day");
+          return <div key={i} className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-muted">
+            <span>{i === 0
+              ? <span className="mr-2 inline-block size-2 rounded-full" style={{ background: color }} />
+              : <span className="mr-2 inline-block w-3 border-t-2 border-dashed border-muted" />}
+              {date}<span className="ml-2 tabular font-medium text-body">{value(bucket)}</span>
+            </span>
+            {scope && bucket && bucket.total !== null && <SpendingDetails scope={scope} start={bucket.start} end={bucket.end} label={date}
+              className="rounded-button border border-line-strong bg-surface px-3 py-2 font-medium text-body hover:underline">
+              {t("View expenses")}<span className="sr-only"> {date}</span>
+            </SpendingDetails>}
+          </div>;
+        })}
       </div>
       <p className="mt-2 text-[11px] text-muted">{t("Tap or focus a point to see exact amounts. Future dates are left blank.")}</p>
     </div>
@@ -212,6 +245,7 @@ export function SpendingHistoryChart({ buckets, period, currency, onSelect }: {
 
 export interface PersonLine {
   id: string;
+  ids: string[];
   name: string;
   color: string;
   buckets: SpendingBucket[];
@@ -225,14 +259,16 @@ export interface PersonLine {
  * line, and the readout lists each person's amount for the chosen day.
  * Choosing a name in the legend asks the caller to show that person alone.
  */
-export function PeopleSpendingChart({ lines, period, currency, label, onPick }: {
-  lines: PersonLine[]; period: SpendingPeriod; currency: string; label: string;
+export function PeopleSpendingChart({ lines, period, scope, measure, label, onPick }: {
+  lines: PersonLine[]; period: SpendingPeriod; scope: SpendingScope; label: string;
+  measure: SpendingMeasure;
   onPick: (id: string) => void;
 }) {
   const { t, language } = useI18n();
   const columns = lines[0]?.buckets ?? [];
+  const { currency } = scope;
   const count = columns.length;
-  const [selected, setSelected] = useState(Math.max(0, columns.filter((b) => b.total !== null).length - 1));
+  const { selected, pointEvents } = useChartSelection(columns, true);
   const [scroller, chartWidth] = useChartWidth();
   const values = lines.flatMap((line) => line.buckets.map((b) => b.total));
   const domain = chartDomain(values);
@@ -291,21 +327,33 @@ export function PeopleSpendingChart({ lines, period, currency, label, onPick }: 
               <rect x={Math.max(left - 8, x(i) - gap / 2)} y={top} width={gap} height={bottom - top} fill="transparent"
                 role="button" tabIndex={0} aria-pressed={selected === i}
                 aria-label={`${bucketLabel(bucket, period, language)}: ${lines.map((line) => `${line.name} ${value(line.buckets[i])}`).join("; ")}`}
-                className="cursor-pointer [&:focus:not(:focus-visible)]:outline-none" onMouseEnter={() => setSelected(i)} onFocus={() => setSelected(i)} onClick={() => setSelected(i)}
-                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelected(i); } }} />
+                className="cursor-pointer [&:focus:not(:focus-visible)]:outline-none" {...pointEvents(i)} />
             </g>
           ))}
         </svg>
       </div>
       {column && <div className="mt-3 rounded-control bg-surface-2 px-3 py-2.5 text-[12px]" aria-live="polite" aria-atomic="true">
-        <p className="mb-1.5 text-muted">{bucketDate(column, period, language)}</p>
+        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-muted">
+          {bucketDate(column, period, language)}
+          {column.total !== null &&
+            <SpendingDetails scope={scope} start={column.start} end={column.end} label={bucketDate(column, period, language)}
+              className="rounded-button border border-line-strong bg-surface px-3 py-2 font-medium text-body hover:underline">
+              {t("View expenses")}
+            </SpendingDetails>}
+        </div>
         <ul className="grid gap-x-6 gap-y-1 sm:grid-cols-[repeat(auto-fill,minmax(12rem,1fr))]">
           {lines.map((line) => <li key={line.id} className="flex min-w-0 items-baseline justify-between gap-3 text-muted">
             <span className="flex min-w-0 items-baseline gap-2">
               <span className="inline-block size-2 shrink-0 self-center rounded-full" style={{ background: line.color }} />
               <span className="truncate">{line.name}</span>
             </span>
-            <span className="shrink-0 tabular font-medium text-body">{value(line.buckets[selected])}</span>
+            {line.buckets[selected].expenseCount > 0
+              ? <SpendingDetails start={column.start} end={column.end} label={bucketDate(column, period, language)}
+                scope={{ ...scope, person: { ids: line.ids, name: line.name, measure } }}
+                className="shrink-0 py-2 tabular font-medium text-body underline underline-offset-4">
+                <span className="sr-only">{line.name} · </span>{value(line.buckets[selected])}
+              </SpendingDetails>
+              : <span className="shrink-0 tabular font-medium text-body">{value(line.buckets[selected])}</span>}
           </li>)}
         </ul>
       </div>}

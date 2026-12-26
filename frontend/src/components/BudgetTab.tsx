@@ -4,6 +4,7 @@ import { todayLocal } from "../lib/dates";
 import { useI18n } from "../lib/i18n";
 import { formatMoney, toMajorString, toMinor } from "../lib/money";
 import type { BudgetIncome, BudgetTotals, TeamDetail } from "../lib/types";
+import { BudgetChart } from "./BudgetChart";
 import { Segmented } from "./Segmented";
 import { Button, Card, ErrorState, Field, FormError, Input, Money, MoneyInput, Skeleton, cx } from "./ui";
 
@@ -77,6 +78,7 @@ function LedgerBudget({ ledger, month, setMonth }: { ledger: TeamDetail; month: 
       <Summary label={t("Remaining this month")} totals={budget.data.month} currency={ledger.currency} />
       <Summary label={t("Remaining overall")} totals={budget.data.overall} currency={ledger.currency} />
     </div>
+    <BudgetChart month={month} budget={budget.data} currency={ledger.currency} />
     <section>
       <div className="mb-2 flex items-center justify-between gap-2 px-1">
         <h3 className="font-medium text-body">{t("Income this month")}</h3>

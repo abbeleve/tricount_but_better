@@ -9,7 +9,7 @@ from sqlalchemy import case, func, select
 
 from ..deps import DbSession, Membership, TeamDep
 from ..models import BudgetIncome, Expense, ExpenseShare, TeamMember
-from ..schemas import BudgetIncomeIn, BudgetIncomeOut, BudgetOut, BudgetTotals
+from ..schemas import BudgetIncomeIn, BudgetIncomeOut, BudgetOut, BudgetTotals, DailySpendingOut
 
 router = APIRouter(prefix="/teams/{team_id}/budget", tags=["budget"])
 
@@ -30,10 +30,14 @@ def get_budget(month: date, team: TeamDep, session: DbSession) -> BudgetOut:
     )
 
     amount = Expense.total if team.personal_owner_id is None else ExpenseShare.amount
-    spending = select(
-        func.sum(case((Expense.spent_at.between(first, last), amount), else_=0)),
-        func.sum(amount),
-    ).select_from(Expense)
+    # Keep one group per day this month and a single group for all other dates.
+    day = case((Expense.spent_at.between(first, last), Expense.spent_at)).label("budget_day")
+    spending = (
+        select(day, func.sum(amount), func.count(Expense.id))
+        .select_from(Expense)
+        .group_by(day)
+        .order_by(day)
+    )
     if team.personal_owner_id is None:
         spending = spending.where(Expense.team_id == team.id)
     else:
@@ -44,11 +48,19 @@ def get_budget(month: date, team: TeamDep, session: DbSession) -> BudgetOut:
             ExpenseShare.user_id == team.personal_owner_id,
             (Expense.team_id == team.id) | Expense.team_id.in_(parent),
         )
-    month_spent, all_spent = session.execute(spending).one()
+    rows = session.execute(spending).all()
+    days = [
+        DailySpendingOut(date=spent_at, total=total, expense_count=count)
+        for spent_at, total, count in rows
+        if spent_at is not None
+    ]
     return BudgetOut(
-        month=BudgetTotals(income=sum(entry.amount for entry in entries), spent=month_spent or 0),
-        overall=BudgetTotals(income=all_income, spent=all_spent or 0),
+        month=BudgetTotals(
+            income=sum(entry.amount for entry in entries), spent=sum(d.total for d in days)
+        ),
+        overall=BudgetTotals(income=all_income, spent=sum(total for _, total, _ in rows)),
         entries=[BudgetIncomeOut.model_validate(entry) for entry in entries],
+        spending=days,
     )
 
 

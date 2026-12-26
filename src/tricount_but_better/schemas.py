@@ -702,6 +702,7 @@ class BudgetOut(BaseModel):
     month: BudgetTotals
     overall: BudgetTotals
     entries: list[BudgetIncomeOut]
+    spending: list[DailySpendingOut]
 
 
 class SpendingOut(BaseModel):
@@ -732,6 +733,18 @@ class CategoryTotalOut(BaseModel):
     category_id: uuid.UUID | None
     name: str
     emoji: str
+    total: int
+
+
+class SpendingCategoryOut(CategoryTotalOut):
+    personal: bool
+
+
+class SpendingExpenseOut(BaseModel):
+    id: uuid.UUID
+    team_id: uuid.UUID
+    title: str
+    spent_at: date
     total: int
 
 

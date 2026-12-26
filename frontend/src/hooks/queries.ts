@@ -27,6 +27,8 @@ import type {
   Shop,
   PeopleSpending,
   Spending,
+  SpendingCategory,
+  SpendingExpense,
   TeamDetail,
   TeamSummary,
 } from "../lib/types";
@@ -123,6 +125,18 @@ export const useSpending = (teamId: string) =>
   useQuery({
     queryKey: keys.spending(teamId),
     queryFn: ({ signal }) => api<Spending>(`/teams/${teamId}/spending`, { signal }),
+  });
+
+export const useSpendingCategories = (teamId: string, params: string) =>
+  useQuery({
+    queryKey: [...keys.spending(teamId), "categories", params],
+    queryFn: ({ signal }) => api<SpendingCategory[]>(`/teams/${teamId}/spending/categories?${params}`, { signal }),
+  });
+
+export const useSpendingExpenses = (teamId: string, params: string) =>
+  useQuery({
+    queryKey: [...keys.spending(teamId), "expenses", params],
+    queryFn: ({ signal }) => api<SpendingExpense[]>(`/teams/${teamId}/spending/expenses?${params}`, { signal }),
   });
 
 export const useBudget = (ledger: TeamDetail, month: string) =>

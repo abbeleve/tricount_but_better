@@ -19,6 +19,11 @@ document.documentElement.lang = currentLanguage;
 export function getLanguage(): Language { return currentLanguage; }
 
 const russian: Record<string, string> = {
+  "Income and expenses by day": "Пополнения и расходы по дням",
+  "No income or expenses this month.": "В этом месяце нет пополнений и расходов.",
+  "By category": "По категориям",
+  "View expenses": "Показать расходы",
+  "No expenses for this period.": "За этот период расходов нет.",
   "Budget": "Бюджет",
   "My budget": "Мой бюджет",
   "Team budget": "Бюджет группы",

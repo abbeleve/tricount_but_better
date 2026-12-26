@@ -71,6 +71,7 @@ export interface Budget {
   month: BudgetTotals;
   overall: BudgetTotals;
   entries: BudgetIncome[];
+  spending: DailySpending[];
 }
 
 export interface Share {
@@ -184,6 +185,12 @@ export interface CategoryTotal {
   emoji: string;
   total: number;
 }
+
+export interface SpendingCategory extends CategoryTotal {
+  personal: boolean;
+}
+
+export type SpendingExpense = Pick<Expense, "id" | "team_id" | "title" | "spent_at" | "total">;
 
 export interface Settlement {
   id: string;

@@ -6,7 +6,7 @@ import ts from "typescript";
 // Exercise the pure calendar helpers without adding a second TS runtime.
 const source = await readFile(new URL("../src/lib/spending.ts", import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
-const { addDays, periodStart, shiftPeriod, sumSpending, periodBuckets, historyBuckets, spendingChange, chartDomain, personSeries } =
+const { addDays, periodStart, shiftPeriod, sumSpending, periodBuckets, historyBuckets, spendingChange, chartDomain, personSeries, spendingParams, budgetDays } =
   await import(`data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
 const day = (date, total, expense_count = 1) => ({ date, total, expense_count });
 
@@ -75,7 +75,32 @@ test("Each person keeps their place and hue; past the last hue everyone else is 
 
   const crowd = ["a", "b", "c", "d", "z"].map((id) => person(id, [day("2026-10-01", 10)]));
   const folded = personSeries(crowd, "paid", 3);
+  assert.deepEqual(folded.map((s) => s.ids), [["a"], ["b"], ["c", "d", "z"]]);
   assert.deepEqual(folded.map((s) => s.id), ["a", "b", "others"]);
   assert.equal(sumSpending(folded[2].days, "2026-10-01", "2026-10-02", "2026-10-13").total, 30);
   assert.equal(personSeries(crowd.slice(0, 3), "paid", 3).length, 3);
+});
+
+test("Details follow the chosen people, measure and category, ending after today at the latest", () => {
+  const person = { ids: ["a", "b"], measure: "paid" };
+  const params = new URLSearchParams(spendingParams("2024-02-01", "2024-03-01", "2024-02-28", person, "none"));
+  assert.deepEqual(params.getAll("person"), ["a", "b"]);
+  assert.equal(params.get("measure"), "paid");
+  assert.equal(params.get("category"), "none");
+  assert.equal(params.get("end"), "2024-02-29");
+  assert.equal(spendingParams("2024-02-29", "2024-03-01", "2024-04-02"), "start=2024-02-29&end=2024-03-01");
+});
+
+test("Budget shows all calendar days, combines income, and preserves net refunds", () => {
+  const days = budgetDays("2024-02", {
+    entries: [{ received_at: "2024-02-01", amount: 240 }, { received_at: "2024-02-01", amount: 50 }],
+    spending: [day("2024-02-01", 100), day("2024-02-03", 0, 2), day("2024-02-29", -40)],
+  });
+  assert.equal(days.length, 29);
+  assert.deepEqual(days[0], { date: "2024-02-01", income: 290, spent: 100, hasExpenses: true });
+  assert.deepEqual(days[1], { date: "2024-02-02", income: 0, spent: 0, hasExpenses: false });
+  assert.equal(days[2].hasExpenses, true);
+  assert.deepEqual(days.at(-1), { date: "2024-02-29", income: 0, spent: -40, hasExpenses: true });
+  assert.equal(budgetDays("2025-02", { entries: [], spending: [] }).length, 28);
+  assert.equal(budgetDays("9999-12", { entries: [], spending: [] }).length, 31);
 });
