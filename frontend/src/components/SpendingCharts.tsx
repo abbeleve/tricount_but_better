@@ -1,12 +1,12 @@
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { useI18n } from "../lib/i18n";
 import { exponentFor, formatMoney } from "../lib/money";
 import { smoothChartPath } from "../lib/chart-path";
 import {
-  chartDomain, spendingChange, type SpendingBucket, type SpendingMeasure, type SpendingPeriod, type SpendingScope,
+  chartDomain, expenseAnchor, spendingChange, type ExpenseAnchor, type SpendingBucket, type SpendingMeasure, type SpendingPeriod, type SpendingScope,
 } from "../lib/spending";
 import { compactMoney, periodLabel, spendingDate } from "../lib/spending-format";
-import { SpendingDetails } from "./SpendingDetails";
+import { ExpensePopover, SpendingDetails } from "./SpendingDetails";
 import { cx } from "./ui";
 
 function bucketLabel(bucket: SpendingBucket, period: SpendingPeriod, language: string) {
@@ -38,28 +38,39 @@ function bucketDate(bucket: SpendingBucket, period: SpendingPeriod, language: st
   return spendingDate(bucket.start, language, period === "year" ? { day: undefined, month: "long", year: "numeric" } : { year: "numeric" });
 }
 
-/** Hover previews a point. Once chosen, keep it while the pointer moves to the details. */
-function useChartSelection(columns: SpendingBucket[], pinSelection: boolean) {
+/** Preview on hover or focus. Only a click, tap or keyboard activation opens purchases. */
+function useChartSelection(
+  columns: SpendingBucket[], period: SpendingPeriod, scope?: SpendingScope, previous: SpendingBucket[] = [],
+) {
+  const { language } = useI18n();
   const [selected, setSelected] = useState(Math.max(0, columns.filter((b) => b.total !== null).length - 1));
-  const pinned = useRef(false);
+  const [anchor, setAnchor] = useState<ExpenseAnchor | null>(null);
+  const known = (index: number) => [columns[index], previous[index]].filter((bucket) => bucket && bucket.total !== null);
   function pointEvents(index: number) {
-    const choose = () => {
-      pinned.current = pinSelection;
+    const canOpen = scope && known(index).length > 0;
+    const activate = (trigger: SVGRectElement, pointer?: MouseEvent<SVGRectElement>) => {
       setSelected(index);
+      setAnchor(canOpen ? expenseAnchor(trigger, pointer) : null);
     };
     return {
-      onMouseEnter: () => { if (!pinned.current) setSelected(index); },
-      onFocus: choose,
-      onClick: choose,
+      "aria-haspopup": canOpen ? "dialog" as const : undefined,
+      "aria-expanded": canOpen ? !!anchor && selected === index : undefined,
+      onMouseEnter: () => { if (!anchor) setSelected(index); },
+      onFocus: () => setSelected(index),
+      onClick: (event: MouseEvent<SVGRectElement>) => activate(event.currentTarget, event.detail ? event : undefined),
       onKeyDown: (event: KeyboardEvent<SVGRectElement>) => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
-          choose();
+          activate(event.currentTarget);
         }
       },
     };
   }
-  return { selected, pointEvents };
+  const popover = anchor && scope && <ExpensePopover scope={scope} anchor={anchor} setAnchor={setAnchor}
+    ranges={known(selected).map((bucket) => ({
+      start: bucket.start, end: bucket.end, label: bucketDate(bucket, period, language),
+    }))} />;
+  return { selected, pointEvents, popover };
 }
 
 /** How this period compares with the last, as a coloured badge. */
@@ -92,7 +103,7 @@ export function SpendingComparisonChart({ current, previous, currency, scope, pe
   const { t, language } = useI18n();
   const title = label ?? t("Spending comparison chart");
   const id = useId().replace(/:/g, "");
-  const { selected, pointEvents } = useChartSelection(current, !!scope);
+  const { selected, pointEvents, popover } = useChartSelection(current, period, scope, previous);
   const [scroller, chartWidth] = useChartWidth();
   const count = Math.max(current.length, previous.length);
   const values = [...current, ...previous].map((b) => b.total);
@@ -156,7 +167,7 @@ export function SpendingComparisonChart({ current, previous, currency, scope, pe
               <g key={i}>
                 {(i % step === 0 || i === count - 1) && <text x={x(i)} y="247" textAnchor="middle" fill="var(--text-muted)" fontSize="11">{bucketLabel(bucket, period, language)}</text>}
                 <rect x={Math.max(left - 8, x(i) - (right - left) / (count - 1) / 2)} y={top}
-                  width={(right - left) / (count - 1)} height={bottom - top} fill="transparent"
+                  width={(right - left) / (count - 1)} height={254 - top} fill="transparent"
                   role="button" tabIndex={0} aria-pressed={selected === i}
                   aria-label={`${bucketLabel(bucket, period, language)}: ${t("Selected period")} ${value(current[i])}; ${t("Previous period")} ${value(previous[i])}`}
                   className="cursor-pointer [&:focus:not(:focus-visible)]:outline-none" {...pointEvents(i)} />
@@ -174,14 +185,13 @@ export function SpendingComparisonChart({ current, previous, currency, scope, pe
               : <span className="mr-2 inline-block w-3 border-t-2 border-dashed border-muted" />}
               {date}<span className="ml-2 tabular font-medium text-body">{value(bucket)}</span>
             </span>
-            {scope && bucket && bucket.total !== null && <SpendingDetails scope={scope} start={bucket.start} end={bucket.end} label={date}
-              className="rounded-button border border-line-strong bg-surface px-3 py-2 font-medium text-body hover:underline">
-              {t("View expenses")}<span className="sr-only"> {date}</span>
-            </SpendingDetails>}
           </div>;
         })}
       </div>
-      <p className="mt-2 text-[11px] text-muted">{t("Tap or focus a point to see exact amounts. Future dates are left blank.")}</p>
+      {popover}
+      <p className="mt-2 text-[11px] text-muted">{t(scope
+        ? "Tap the chart to see purchases and open a receipt."
+        : "Tap or focus a point to see exact amounts. Future dates are left blank.")}</p>
     </div>
   );
 }
@@ -268,7 +278,7 @@ export function PeopleSpendingChart({ lines, period, scope, measure, label, onPi
   const columns = lines[0]?.buckets ?? [];
   const { currency } = scope;
   const count = columns.length;
-  const { selected, pointEvents } = useChartSelection(columns, true);
+  const { selected, pointEvents, popover } = useChartSelection(columns, period, scope);
   const [scroller, chartWidth] = useChartWidth();
   const values = lines.flatMap((line) => line.buckets.map((b) => b.total));
   const domain = chartDomain(values);
@@ -324,7 +334,7 @@ export function PeopleSpendingChart({ lines, period, scope, measure, label, onPi
           {columns.map((bucket, i) => (
             <g key={bucket.start}>
               {(i % step === 0 || i === count - 1) && <text x={x(i)} y="247" textAnchor="middle" fill="var(--text-muted)" fontSize="11">{bucketLabel(bucket, period, language)}</text>}
-              <rect x={Math.max(left - 8, x(i) - gap / 2)} y={top} width={gap} height={bottom - top} fill="transparent"
+              <rect x={Math.max(left - 8, x(i) - gap / 2)} y={top} width={gap} height={254 - top} fill="transparent"
                 role="button" tabIndex={0} aria-pressed={selected === i}
                 aria-label={`${bucketLabel(bucket, period, language)}: ${lines.map((line) => `${line.name} ${value(line.buckets[i])}`).join("; ")}`}
                 className="cursor-pointer [&:focus:not(:focus-visible)]:outline-none" {...pointEvents(i)} />
@@ -333,14 +343,7 @@ export function PeopleSpendingChart({ lines, period, scope, measure, label, onPi
         </svg>
       </div>
       {column && <div className="mt-3 rounded-control bg-surface-2 px-3 py-2.5 text-[12px]" aria-live="polite" aria-atomic="true">
-        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-muted">
-          {bucketDate(column, period, language)}
-          {column.total !== null &&
-            <SpendingDetails scope={scope} start={column.start} end={column.end} label={bucketDate(column, period, language)}
-              className="rounded-button border border-line-strong bg-surface px-3 py-2 font-medium text-body hover:underline">
-              {t("View expenses")}
-            </SpendingDetails>}
-        </div>
+        <p className="mb-1.5 text-muted">{bucketDate(column, period, language)}</p>
         <ul className="grid gap-x-6 gap-y-1 sm:grid-cols-[repeat(auto-fill,minmax(12rem,1fr))]">
           {lines.map((line) => <li key={line.id} className="flex min-w-0 items-baseline justify-between gap-3 text-muted">
             <span className="flex min-w-0 items-baseline gap-2">
@@ -357,7 +360,8 @@ export function PeopleSpendingChart({ lines, period, scope, measure, label, onPi
           </li>)}
         </ul>
       </div>}
-      <p className="mt-2 text-[11px] text-muted">{t("Tap or focus a point to see exact amounts. Future dates are left blank.")}</p>
+      {popover}
+      <p className="mt-2 text-[11px] text-muted">{t("Tap the chart to see purchases and open a receipt.")}</p>
     </div>
   );
 }

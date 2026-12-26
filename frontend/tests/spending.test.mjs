@@ -6,9 +6,32 @@ import ts from "typescript";
 // Exercise the pure calendar helpers without adding a second TS runtime.
 const source = await readFile(new URL("../src/lib/spending.ts", import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
-const { addDays, periodStart, shiftPeriod, sumSpending, periodBuckets, historyBuckets, spendingChange, chartDomain, personSeries, spendingParams, budgetDays } =
+const { addDays, periodStart, shiftPeriod, sumSpending, periodBuckets, historyBuckets, spendingChange, chartDomain, personSeries, spendingParams, budgetDays, expenseAnchor, expensePosition } =
   await import(`data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
 const day = (date, total, expense_count = 1) => ({ date, total, expense_count });
+
+test("A tap anchors purchases at the pointer, keyboard activation uses the focused column", () => {
+  const trigger = { getBoundingClientRect: () => ({ left: 80, top: 100, width: 20, height: 200 }) };
+  assert.deepEqual(expenseAnchor(trigger, { clientX: 83, clientY: 105 }), { x: 83, y: 105, trigger, keyboard: false });
+  assert.deepEqual(expenseAnchor(trigger), { x: 90, y: 200, trigger, keyboard: true });
+});
+
+test("The nonmodal expense panel stays within mobile and desktop edges as it loads", () => {
+  for (const [width, height] of [[320, 568], [844, 390], [1280, 800]]) {
+    for (const x of [0, width / 2, width]) {
+      for (const y of [0, height / 2, height]) {
+        const panel = expensePosition({ x, y }, width, height);
+        assert.ok(panel.left >= 10 && panel.left + panel.width <= width - 10);
+        assert.ok(panel.maxHeight > 0);
+        if (panel.top !== undefined) {
+          assert.ok(panel.top > y && panel.top + panel.maxHeight <= height - 10);
+        } else {
+          assert.ok(height - panel.bottom < y && panel.bottom + panel.maxHeight <= height - 10);
+        }
+      }
+    }
+  }
+});
 
 test("Monday weeks cross months and years without moving a purchase date", () => {
   assert.equal(periodStart("2026-01-01", "week"), "2025-12-29");

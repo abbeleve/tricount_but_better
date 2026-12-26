@@ -94,6 +94,32 @@ export interface SpendingScope {
   person?: { ids: string[]; name: string; measure: SpendingMeasure };
 }
 
+export interface ExpenseAnchor {
+  x: number;
+  y: number;
+  trigger: HTMLElement | SVGRectElement;
+  keyboard: boolean;
+}
+
+export function expenseAnchor(trigger: ExpenseAnchor["trigger"], pointer?: { clientX: number; clientY: number }): ExpenseAnchor {
+  if (pointer) return { x: pointer.clientX, y: pointer.clientY, trigger, keyboard: false };
+  const rect = trigger.getBoundingClientRect();
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, trigger, keyboard: true };
+}
+
+/** Anchor the near edge so the popup grows away from the tap as receipts load. */
+export function expensePosition({ x, y }: Pick<ExpenseAnchor, "x" | "y">, width: number, height: number) {
+  const gap = 10;
+  const box = Math.min(352, width - gap * 2);
+  const left = x + box + 2 * gap <= width ? x + gap : Math.max(gap, x - gap - box);
+  const above = y > height / 2;
+  const offset = (above ? height - y : y) + gap;
+  return {
+    left, width: box, maxHeight: Math.min(400, height - offset - gap),
+    ...(above ? { bottom: offset } : { top: offset }),
+  };
+}
+
 export function spendingParams(
   start: string, end: string, today: string, person?: SpendingScope["person"], category?: string,
 ) {

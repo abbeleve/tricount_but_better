@@ -1,9 +1,10 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { useSpendingCategories, useSpendingExpenses } from "../hooks/queries";
 import { todayLocal } from "../lib/dates";
 import { useI18n } from "../lib/i18n";
-import { spendingParams, type SpendingScope } from "../lib/spending";
+import { expenseAnchor, expensePosition, spendingParams, type ExpenseAnchor, type SpendingScope } from "../lib/spending";
 import { spendingDate } from "../lib/spending-format";
 import { Button, ErrorState, Money, Skeleton } from "./ui";
 
@@ -14,69 +15,102 @@ interface Range {
   label: string;
 }
 
-function ExpenseDialog({ scope, start, end, label, category, onClose }: Range & {
-  category?: string; onClose: () => void;
-}) {
+type ExpenseRange = Omit<Range, "scope"> & { category?: string };
+
+function ExpenseList({ scope, start, end, label, category }: Range & { category?: string }) {
   const { t, language } = useI18n();
   const { teamId, person, currency } = scope;
   const query = useSpendingExpenses(teamId, spendingParams(start, end, todayLocal(), person, category));
-  const titleId = useId();
-  const ref = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
-
-  return <dialog ref={ref} aria-labelledby={titleId} onCancel={onClose}
-    onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
-    className="fixed inset-0 m-auto max-h-[85dvh] w-[min(92vw,30rem)] overflow-hidden rounded-card border border-line bg-overlay p-0 text-body backdrop:bg-black/50">
-    <div className="flex max-h-[84dvh] flex-col">
-      <header className="flex items-start justify-between gap-3 border-b border-line p-4">
-        <div className="min-w-0 break-words">
-          <h3 id={titleId} className="font-semibold">{label}</h3>
-          <p className="mt-1 text-[13px] text-muted">{person
-            ? `${t(person.measure === "share" ? "Who it was for" : "Who paid")} · ${person.name}`
-            : t("Team total")}</p>
-        </div>
-        <Button type="button" variant="secondary" size="sm" onClick={onClose}>{t("Close")}</Button>
-      </header>
-      {query.isPending ? <Skeleton className="m-4 h-20" />
-        : query.isError ? <ErrorState message={t("Could not load spending.")} onRetry={() => query.refetch()} />
-        : !query.data.length ? <p className="p-4 text-sm text-muted">{t("No expenses for this period.")}</p>
-        : <>
-          <ul className="divide-y divide-line overflow-y-auto overscroll-contain">
-            {query.data.map((expense) => <li key={expense.id}>
-              <Link to={`/teams/${expense.team_id}/expenses/${expense.id}`}
-                className="flex items-center justify-between gap-3 px-4 py-3 text-sm hover:bg-surface-2">
-                <span className="min-w-0">
-                  <span className="block break-words font-medium underline underline-offset-4">{expense.title}</span>
-                  <span className="mt-1 block text-xs text-muted">
-                    {spendingDate(expense.spent_at, language, { year: "numeric" })}
-                    {expense.team_id !== teamId && ` · ${t("Personal expenses")}`}
-                  </span>
-                </span>
-                <Money minor={expense.total} currency={currency} className="shrink-0" />
-              </Link>
-            </li>)}
-          </ul>
-          <div className="flex justify-between gap-3 border-t border-line p-4 text-sm font-semibold">
-            {t("Total")}<Money minor={query.data.reduce((sum, e) => sum + e.total, 0)} currency={currency} />
-          </div>
-        </>}
-    </div>
-  </dialog>;
+  return <section className="border-t border-line">
+    <h4 className="flex items-baseline justify-between gap-2 bg-surface-2 px-3 py-2 text-[13px] font-semibold">
+      <span className="min-w-0 break-words">{label}</span>
+      {query.data && <Money minor={query.data.reduce((sum, e) => sum + e.total, 0)} currency={currency} className="shrink-0" />}
+    </h4>
+    {query.isPending ? <Skeleton className="m-3 h-10" />
+      : query.isError ? <ErrorState message={t("Could not load spending.")} onRetry={() => query.refetch()} />
+      : !query.data.length ? <p className="p-3 text-xs text-muted">{t("No expenses for this period.")}</p>
+      : <ul className="divide-y divide-line">
+        {query.data.map((expense) => <li key={expense.id}>
+          <Link to={`/teams/${expense.team_id}/expenses/${expense.id}`}
+            className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm hover:bg-surface-2">
+            <span className="min-w-0">
+              <span className="block break-words font-medium underline underline-offset-4">{expense.title}</span>
+              <span className="mt-1 block text-xs text-muted">
+                {spendingDate(expense.spent_at, language, { year: "numeric" })}
+                {expense.team_id !== teamId && ` · ${t("Personal expenses")}`}
+              </span>
+            </span>
+            <Money minor={expense.total} currency={currency} className="shrink-0" />
+          </Link>
+        </li>)}
+      </ul>}
+  </section>;
 }
 
-export function SpendingDetails({ children, className, ...range }: Range & {
+export function ExpensePopover({ scope, ranges, anchor, setAnchor }: {
+  scope: SpendingScope; ranges: ExpenseRange[]; anchor: ExpenseAnchor; setAnchor: (value: null) => void;
+}) {
+  const { t } = useI18n();
+  const titleId = useId();
+  const ref = useRef<HTMLDivElement>(null);
+  const { person } = scope;
+  useLayoutEffect(() => {
+    const panel = ref.current!;
+    const dismiss = () => setAnchor(null);
+    const outside = (event: Event) => {
+      if (!panel.contains(event.target as Node)) dismiss();
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        dismiss();
+        anchor.trigger.focus({ preventScroll: true });
+      }
+    };
+    if (anchor.keyboard) panel.focus({ preventScroll: true });
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", escape);
+    document.addEventListener("scroll", outside, true);
+    window.addEventListener("resize", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("keydown", escape);
+      document.removeEventListener("scroll", outside, true);
+      window.removeEventListener("resize", dismiss);
+    };
+  }, [anchor, setAnchor]);
+
+  return createPortal(
+    <div ref={ref} role="dialog" aria-labelledby={titleId} tabIndex={-1}
+      style={expensePosition(anchor, document.documentElement.clientWidth, window.innerHeight)}
+      className="fixed z-[100] flex flex-col overflow-hidden rounded-card border border-line-strong bg-overlay text-body shadow-xl">
+      <header className="flex shrink-0 items-center justify-between gap-2 py-1 pl-3 pr-1">
+        <h3 id={titleId} className="min-w-0 truncate text-[13px] font-semibold">{person
+          ? `${t(person.measure === "share" ? "Who it was for" : "Who paid")} · ${person.name}`
+          : t("Team total")}</h3>
+        <Button type="button" variant="ghost" size="sm" aria-label={t("Close")} onClick={() => {
+          setAnchor(null);
+          anchor.trigger.focus({ preventScroll: true });
+        }}><span aria-hidden="true" className="text-lg">×</span></Button>
+      </header>
+      <div className="overflow-y-auto overscroll-contain">
+        {ranges.map((range) => <ExpenseList key={range.start} scope={scope} {...range} />)}
+      </div>
+    </div>, document.body,
+  );
+}
+
+export function SpendingDetails({ children, className, scope, ...range }: Range & {
   children: ReactNode; className: string; category?: string;
 }) {
-  const [open, setOpen] = useState(false);
+  const [anchor, setAnchor] = useState<ExpenseAnchor | null>(null);
   return <>
-    <button type="button" aria-haspopup="dialog" className={className} onClick={() => setOpen(true)}>
+    <button type="button" aria-haspopup="dialog" aria-expanded={!!anchor} className={className}
+      onClick={(event) => setAnchor(expenseAnchor(event.currentTarget, event.detail ? event : undefined))}>
       {children}
     </button>
-    {open && <ExpenseDialog {...range} onClose={() => setOpen(false)} />}
+    {anchor && <ExpensePopover scope={scope} ranges={[range]} anchor={anchor} setAnchor={setAnchor} />}
   </>;
 }
 
