@@ -4,7 +4,7 @@ import { formatMoney } from "../lib/money";
 import { budgetDays, chartDomain } from "../lib/spending";
 import { compactMoney, spendingDate } from "../lib/spending-format";
 import type { Budget } from "../lib/types";
-import { Card, Money, cx } from "./ui";
+import { Money, cx } from "./ui";
 
 export function BudgetChart({ month, budget, currency }: {
   month: string; budget: Budget; currency: string;
@@ -35,14 +35,11 @@ export function BudgetChart({ month, budget, currency }: {
     { key: "spent", label: t("Expenses"), color: "bg-chart-spending" },
   ] as const;
 
-  return <Card className="min-w-0 p-4 sm:p-5">
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <h3 className="text-sm font-semibold text-body">{t("Income and expenses by day")}</h3>
-      <div className="flex gap-4 text-xs text-muted">
-        {series.map((s) => <span key={s.key} className="inline-flex items-center gap-1.5">
-          <span className={cx("h-3 w-2 rounded-sm", s.color)} />{s.label}
-        </span>)}
-      </div>
+  return <>
+    <div className="mt-2 flex gap-4 text-xs text-muted">
+      {series.map((s) => <span key={s.key} className="inline-flex items-center gap-1.5">
+        <span className={cx("h-3 w-2 rounded-sm", s.color)} />{s.label}
+      </span>)}
     </div>
     {!hasData ? <p className="mt-4 text-sm text-muted">{t("No income or expenses this month.")}</p> : <>
       <div className="mt-6 flex">
@@ -80,5 +77,5 @@ export function BudgetChart({ month, budget, currency }: {
         {series.map((s) => <span key={s.key}>{s.label} <Money minor={selected[s.key]} currency={currency} className="ml-1 font-medium" /></span>)}
       </div>
     </>}
-  </Card>;
+  </>;
 }

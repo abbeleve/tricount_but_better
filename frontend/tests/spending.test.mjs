@@ -6,7 +6,7 @@ import ts from "typescript";
 // Exercise the pure calendar helpers without adding a second TS runtime.
 const source = await readFile(new URL("../src/lib/spending.ts", import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
-const { addDays, periodStart, shiftPeriod, sumSpending, periodBuckets, historyBuckets, spendingChange, chartDomain, personSeries, spendingParams, budgetDays, expenseAnchor, expensePosition } =
+const { addDays, periodStart, shiftPeriod, sumSpending, periodBuckets, historyBuckets, spendingChange, chartDomain, personSeries, spendingParams, budgetDays, budgetCoinCount, expenseAnchor, expensePosition } =
   await import(`data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
 const day = (date, total, expense_count = 1) => ({ date, total, expense_count });
 
@@ -112,6 +112,18 @@ test("Details follow the chosen people, measure and category, ending after today
   assert.equal(params.get("category"), "none");
   assert.equal(params.get("end"), "2024-02-29");
   assert.equal(spendingParams("2024-02-29", "2024-03-01", "2024-04-02"), "start=2024-02-29&end=2024-03-01");
+});
+
+test("Budget jar reflects the unspent share, including zero, deficits and excess refunds", () => {
+  const coins = (income, spent) => budgetCoinCount({ income, spent, remaining: income - spent }, 32);
+  assert.equal(coins(43193127, 17065077), 19);
+  assert.equal(coins(1000, 500), 16);
+  assert.equal(coins(1000, 999), 1);
+  assert.equal(coins(1000, 1000), 0);
+  assert.equal(coins(1000, 1100), 0);
+  assert.equal(coins(0, 0), 0);
+  assert.equal(coins(0, -10), 32);
+  assert.equal(coins(1000, -100), 32);
 });
 
 test("Budget shows all calendar days, combines income, and preserves net refunds", () => {

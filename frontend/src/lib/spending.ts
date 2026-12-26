@@ -1,4 +1,4 @@
-import type { Budget, DailySpending, PersonSpending } from "./types";
+import type { Budget, BudgetTotals, DailySpending, PersonSpending } from "./types";
 
 export type SpendingPeriod = "week" | "month" | "year";
 export const SPENDING_PERIODS: SpendingPeriod[] = ["week", "month", "year"];
@@ -132,7 +132,14 @@ export function spendingParams(
   return params.toString();
 }
 
-/** Match the budget summary, including entries dated later in the selected month. */
+/** The jar shows how much income is left. Refunds can exceed all recorded spending. */
+export function budgetCoinCount({ income, remaining }: BudgetTotals, capacity: number): number {
+  if (remaining <= 0) return 0;
+  if (remaining >= income) return capacity;
+  return Math.max(1, Math.round(remaining / income * capacity));
+}
+
+/** Include entries dated later in the selected month. */
 export function budgetDays(month: string, budget: Pick<Budget, "entries" | "spending">) {
   const income = new Map<string, number>();
   for (const entry of budget.entries) {

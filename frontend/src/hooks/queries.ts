@@ -143,6 +143,8 @@ export const useBudget = (ledger: TeamDetail, month: string) =>
   useQuery({
     queryKey: [...keys.budget(ledger.parent_team_id ?? ledger.id), ledger.id, month],
     queryFn: ({ signal }) => api<Budget>(`/teams/${ledger.id}/budget?month=${month}-01`, { signal }),
+    // LedgerBudget is keyed by ledger id. Only its all-time summary stays visible between months.
+    placeholderData: keepPreviousData,
   });
 
 export function useIncomeActions(ledger: TeamDetail) {

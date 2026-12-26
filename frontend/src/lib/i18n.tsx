@@ -30,7 +30,6 @@ const russian: Record<string, string> = {
   "Only you see this budget. It includes your personal expenses and your share of team purchases.": "Этот бюджет виден только вам. Из доходов вычитаются ваши личные расходы и ваша доля в покупках группы.",
   "Everyone in the team can see and edit shared income. Only shared purchases are deducted.": "Все участники группы могут видеть и менять общие доходы. Из них вычитаются только общие расходы.",
   "Income": "Доходы",
-  "Remaining this month": "Остаток за месяц",
   "Remaining overall": "Остаток за всё время",
   "Income this month": "Доходы за месяц",
   "Add income": "Добавить доход",

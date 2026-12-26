@@ -2,25 +2,12 @@ import { useState } from "react";
 import { useBudget, useIncomeActions, usePersonalTeam } from "../hooks/queries";
 import { todayLocal } from "../lib/dates";
 import { useI18n } from "../lib/i18n";
-import { formatMoney, toMajorString, toMinor } from "../lib/money";
-import type { BudgetIncome, BudgetTotals, TeamDetail } from "../lib/types";
+import { toMajorString, toMinor } from "../lib/money";
+import type { BudgetIncome, TeamDetail } from "../lib/types";
 import { BudgetChart } from "./BudgetChart";
+import { BudgetSummary } from "./BudgetSummary";
 import { Segmented } from "./Segmented";
-import { Button, Card, ErrorState, Field, FormError, Input, Money, MoneyInput, Skeleton, cx } from "./ui";
-
-function Summary({ label, totals, currency }: { label: string; totals: BudgetTotals; currency: string }) {
-  const { t } = useI18n();
-  return <Card className="min-w-0 p-4">
-    <h3 className="text-sm font-medium text-muted">{label}</h3>
-    <p className={cx("tabular my-2 break-words text-2xl font-semibold", totals.remaining < 0 && "text-negative")}>
-      {formatMoney(totals.remaining, currency)}
-    </p>
-    <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
-      <dt className="text-muted">{t("Income")}</dt><dd className="text-right"><Money minor={totals.income} currency={currency} /></dd>
-      <dt className="text-muted">{t("Expenses")}</dt><dd className="text-right"><Money minor={totals.spent} currency={currency} /></dd>
-    </dl>
-  </Card>;
-}
+import { Button, Card, ErrorState, Field, FormError, Input, Money, MoneyInput, Skeleton } from "./ui";
 
 function IncomeForm({ ledger, entry, month, actions, onClose, onSaved }: {
   ledger: TeamDetail; entry?: BudgetIncome; month: string; onClose: () => void; onSaved: (month: string) => void;
@@ -69,26 +56,35 @@ function LedgerBudget({ ledger, month, setMonth }: { ledger: TeamDetail; month: 
   const actions = useIncomeActions(ledger);
   const [editing, setEditing] = useState<string | null>(null);
   const close = () => { setEditing(null); actions.save.reset(); actions.remove.reset(); };
-  const saved = (next: string) => { close(); setMonth(next); };
-  if (budget.isPending) return <Card className="p-4"><Skeleton className="h-48 w-full" /></Card>;
-  if (budget.isError) return <Card><ErrorState message={t("Could not load the budget.")} onRetry={() => budget.refetch()} /></Card>;
+  const changeMonth = (next: string) => { close(); setMonth(next); };
+  const monthData = budget.isSuccess && !budget.isPlaceholderData ? budget.data : undefined;
 
   return <>
-    <div className="grid gap-3 sm:grid-cols-2">
-      <Summary label={t("Remaining this month")} totals={budget.data.month} currency={ledger.currency} />
-      <Summary label={t("Remaining overall")} totals={budget.data.overall} currency={ledger.currency} />
-    </div>
-    <BudgetChart month={month} budget={budget.data} currency={ledger.currency} />
-    <section>
+    {budget.data ? <BudgetSummary totals={budget.data.overall} currency={ledger.currency} />
+      : budget.isPending && <Card className="p-4"><Skeleton className="h-56 w-full" /></Card>}
+    <Card className="min-w-0 p-4 sm:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 className="text-sm font-semibold text-body">{t("Income and expenses by day")}</h3>
+        <div className="min-w-0">
+          <Input aria-label={t("Month")} type="month" min="0001-01" max="9999-12" value={month} onChange={(event) => {
+            if (event.target.value && event.target.validity.valid) changeMonth(event.target.value);
+          }} />
+        </div>
+      </div>
+      {budget.isError ? <ErrorState message={t("Could not load the budget.")} onRetry={() => budget.refetch()} />
+        : monthData ? <BudgetChart key={month} month={month} budget={monthData} currency={ledger.currency} />
+        : <Skeleton className="mt-4 h-48 w-full" />}
+    </Card>
+    {monthData && <section>
       <div className="mb-2 flex items-center justify-between gap-2 px-1">
         <h3 className="font-medium text-body">{t("Income this month")}</h3>
         {editing === null && <Button onClick={() => setEditing("new")}>{t("Add income")}</Button>}
       </div>
       <Card className="divide-y divide-line">
-        {editing === "new" && <IncomeForm ledger={ledger} actions={actions} month={month} onClose={close} onSaved={saved} />}
-        {!budget.data.entries.length && editing === null && <p className="p-4 text-sm text-muted">{t("No income recorded for this month.")}</p>}
-        {budget.data.entries.map((entry) => editing === entry.id
-          ? <IncomeForm key={entry.id} ledger={ledger} actions={actions} entry={entry} month={month} onClose={close} onSaved={saved} />
+        {editing === "new" && <IncomeForm ledger={ledger} actions={actions} month={month} onClose={close} onSaved={changeMonth} />}
+        {!monthData.entries.length && editing === null && <p className="p-4 text-sm text-muted">{t("No income recorded for this month.")}</p>}
+        {monthData.entries.map((entry) => editing === entry.id
+          ? <IncomeForm key={entry.id} ledger={ledger} actions={actions} entry={entry} month={month} onClose={close} onSaved={changeMonth} />
           : <div key={entry.id} className="flex flex-wrap items-center gap-3 p-4">
             <div className="min-w-0 flex-1"><p className="break-words font-medium">{entry.title || t("Income")}</p>
               <time className="text-sm text-muted" dateTime={entry.received_at}>{new Date(`${entry.received_at}T00:00:00`).toLocaleDateString(language, { day: "numeric", month: "long" })}</time>
@@ -97,7 +93,7 @@ function LedgerBudget({ ledger, month, setMonth }: { ledger: TeamDetail; month: 
             <Button variant="ghost" size="sm" disabled={editing !== null} onClick={() => setEditing(entry.id)}>{t("Edit")}</Button>
           </div>)}
       </Card>
-    </section>
+    </section>}
   </>;
 }
 
@@ -108,18 +104,15 @@ export function BudgetTab({ team }: { team: TeamDetail }) {
   const personal = usePersonalTeam(team.id, scope === "personal");
   const ledger = scope === "personal" ? personal.data : team;
   return <div className="grid gap-4">
-    <div className="flex flex-wrap items-end justify-between gap-3">
+    <div className="flex flex-wrap">
       <Segmented value={scope} onChange={setScope} label={t("Budget")} options={[
         { value: "personal", label: t("My budget") }, { value: "shared", label: t("Team budget") },
       ]} />
-      <Field label={t("Month")}>{(id) => <Input id={id} type="month" min="0001-01" max="9999-12" value={month} onChange={(event) => {
-        if (event.target.value && event.target.validity.valid) setMonth(event.target.value);
-      }} />}</Field>
     </div>
     <p className="px-1 text-sm text-muted">{t(scope === "personal"
       ? "Only you see this budget. It includes your personal expenses and your share of team purchases."
       : "Everyone in the team can see and edit shared income. Only shared purchases are deducted.")}</p>
-    {ledger ? <LedgerBudget key={`${ledger.id}:${month}`} ledger={ledger} month={month} setMonth={setMonth} />
+    {ledger ? <LedgerBudget key={ledger.id} ledger={ledger} month={month} setMonth={setMonth} />
       : personal.isError ? <Card><ErrorState message={t("Could not load the budget.")} onRetry={() => personal.refetch()} /></Card>
       : <Card className="p-4"><Skeleton className="h-48 w-full" /></Card>}
   </div>;

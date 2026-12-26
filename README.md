@@ -47,8 +47,9 @@ Photograph the receipt, and a vision model reads it into editable line items.
   and falls back to the receipt category.
 - **Planned purchases** — keep a shopping list with optional prices. Finish the
   purchase through the expense form; plans do not affect balances.
-- **Budget** — add dated income and see income minus expenses for any calendar
-  month and for all time. **My budget** is private to you within this team: it
+- **Budget** — the jar shows the all-time balance. Its label gives the exact
+  amount and the coins show the share of income left after expenses. Choosing
+  a month changes the chart and income list. **My budget** is private to you. It
   deducts your personal purchases and your share of shared expenses, regardless
   of who paid. **Team budget** uses only shared income and shared expenses.
   Refunds reduce spending; plans and paybacks are excluded. Recording income
