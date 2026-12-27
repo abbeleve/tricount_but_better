@@ -359,8 +359,6 @@ def set_reaction(
     if membership.team.personal_owner_id is not None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "shared expense not found")
     expense = _get(session, membership.team_id, expense_id, lock=True)
-    if expense.payer_id == membership.user_id:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "cannot react to your own purchase")
 
     # Replace atomically, using the same operation for adding, changing and removing.
     session.execute(
@@ -369,14 +367,10 @@ def set_reaction(
         )
     )
     if payload.emoji is not None:
-        # SQLite takes its write lock on DELETE and ignores SELECT FOR UPDATE.
-        # The payer could have changed since the first read.
+        # SQLite ignores FOR UPDATE, so check for a concurrent deletion after
+        # acquiring the write lock with DELETE.
         if session.get_bind().dialect.name == "sqlite":
-            payer = session.scalar(select(Expense.payer_id).where(Expense.id == expense.id))
-            if payer is None:
-                raise HTTPException(status.HTTP_404_NOT_FOUND, "expense not found")
-            if payer == membership.user_id:
-                raise HTTPException(status.HTTP_403_FORBIDDEN, "cannot react to your own purchase")
+            _get(session, membership.team_id, expense_id)
         session.add(
             ExpenseReaction(expense_id=expense.id, member_id=membership.id, emoji=payload.emoji)
         )
@@ -393,7 +387,6 @@ def update_expense(
     session: DbSession,
 ) -> ExpenseOut:
     expense = _get(session, team.id, expense_id, lock=True)
-    previous_payer = expense.payer_id
 
     # Drop the old rows and flush the DELETEs before the new ones are inserted.
     # Without this the unit of work emits the INSERTs first and collides with
@@ -403,16 +396,6 @@ def update_expense(
     session.flush()
 
     _apply(session, expense, payload, _member_ids(session, team.id), team.id)
-    if expense.payer_id != previous_payer:
-        # A corrected payer must not retain a reaction to their own purchase.
-        payer = select(TeamMember.id).where(
-            TeamMember.team_id == team.id, TeamMember.user_id == expense.payer_id
-        )
-        session.execute(
-            delete(ExpenseReaction).where(
-                ExpenseReaction.expense_id == expense.id, ExpenseReaction.member_id.in_(payer)
-            )
-        )
     session.flush()
     changes = track_prices(session, expense, payload)
     session.commit()

@@ -1,4 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { keys } from "../hooks/queries";
 import { api } from "../lib/api";
 import { prefersReducedMotion } from "../lib/entrance";
@@ -11,9 +13,13 @@ const choices = [
 ] as const;
 
 /** Separate from the row link so reacting never opens the expense editor. */
-export function ExpenseReactions({ expense, readOnly }: { expense: Expense; readOnly: boolean }) {
+export function ExpenseReactions({ expense }: { expense: Expense }) {
   const { t } = useI18n();
   const client = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const picker = useRef<HTMLDivElement>(null);
+  const keyboard = useRef(false);
   const { id, team_id: teamId, reactions } = expense;
   const save = useMutation({
     mutationFn: (emoji: ReactionEmoji | null) =>
@@ -29,45 +35,128 @@ export function ExpenseReactions({ expense, readOnly }: { expense: Expense; read
     },
   });
 
-  if (!reactions || (readOnly && !Object.keys(reactions.counts).length)) return null;
   const selected = save.isPending ? save.variables : reactions.mine;
-  return <div className="-mt-1 px-4 pb-3">
-    <div role="group" aria-label={t("Reactions to {expense}", { expense: expense.title })}
-      className="flex flex-wrap items-center gap-1">
-      {choices.map(([emoji, name]) => {
-        // Show the pending choice immediately. A failed request restores the last saved count.
-        const active = selected === emoji;
-        const count = (reactions.counts[emoji] ?? 0) + Number(active) - Number(reactions.mine === emoji);
-        const label = `${t(name)} · ${count}`;
-        const content = <>
-          <span aria-hidden="true" className="text-base leading-none">{emoji}</span>
-          {count > 0 && <span className="text-xs font-medium tabular-nums">{count}</span>}
-        </>;
-        if (readOnly) return count > 0 && <span key={emoji} role="img" aria-label={label}
-          className="inline-flex items-center gap-1 rounded-full bg-surface-2 px-2 py-1.5">
-          {content}
-        </span>;
-        return <button key={emoji} type="button" aria-label={label} aria-pressed={active}
-          title={active ? t("Remove reaction") : t(name)} disabled={save.isPending}
-          className={cx(
-            "inline-flex h-8 min-w-9 items-center justify-center gap-1 rounded-full border px-2 transition pointer-coarse:h-11 pointer-coarse:min-w-11",
-            "enabled:active:scale-95 disabled:cursor-wait disabled:opacity-75",
-            active ? "border-line-strong bg-ink text-ink-text hover:bg-ink-hover"
-              : "border-transparent bg-surface-2 text-muted hover:border-line-strong hover:text-body",
-          )}
-          onClick={(event) => {
-            if (!active && !prefersReducedMotion()) {
-              event.currentTarget.animate?.([
-                { transform: "scale(.92)" }, { transform: "translateY(-3px) scale(1.13) rotate(-6deg)" },
-                { transform: "none" },
-              ], { duration: 300, easing: "ease-out" });
-            }
-            save.mutate(active ? null : emoji);
-          }}>
-          {content}
-        </button>;
-      })}
-    </div>
-    {save.isError && <p role="alert" className="mt-1 text-xs text-danger">{t("Could not save your reaction. Try again.")}</p>}
-  </div>;
+  const options = choices.map(([emoji, name]) => ({
+    emoji, name,
+    count: (reactions.counts[emoji] ?? 0) + Number(selected === emoji) - Number(reactions.mine === emoji),
+  }));
+  const total = options.reduce((sum, item) => sum + item.count, 0);
+  const popular = options.filter((item) => item.count > 0).sort((a, b) => b.count - a.count);
+  const featured = selected ?? popular[0]?.emoji;
+  const secondary = popular.find((item) => item.emoji !== featured)?.emoji;
+  const label = t("Reactions to {expense}", { expense: expense.title });
+  const error = t("Could not save your reaction. Try again.");
+
+  useLayoutEffect(() => {
+    const button = trigger.current;
+    const panel = picker.current;
+    if (!open || !button || !panel) return;
+
+    // The card clips its children. The portal can also flip below the first visible row.
+    const rect = button.getBoundingClientRect();
+    const gap = 6;
+    const above = rect.top - panel.offsetHeight - gap;
+    const viewport = document.documentElement;
+    const right = viewport.clientWidth - Math.max(rect.right, panel.offsetWidth + 8);
+    panel.style.right = `${Math.max(8, right)}px`;
+    const below = Math.min(rect.bottom + gap, viewport.clientHeight - panel.offsetHeight - 8);
+    panel.style.top = `${above >= 8 ? above : Math.max(8, below)}px`;
+    if (keyboard.current) {
+      const current = panel.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+      (current ?? panel.querySelector("button"))?.focus({ preventScroll: true });
+    }
+
+    const dismiss = () => setOpen(false);
+    const outside = (event: Event) => {
+      const target = event.target as Node;
+      if (!button.contains(target) && !panel.contains(target)) dismiss();
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        dismiss();
+        button.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", escape);
+    document.addEventListener("scroll", dismiss, true);
+    window.addEventListener("resize", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("keydown", escape);
+      document.removeEventListener("scroll", dismiss, true);
+      window.removeEventListener("resize", dismiss);
+    };
+  }, [open, save.isError]);
+
+  function choose(emoji: ReactionEmoji) {
+    if (save.isPending) return;
+    save.mutate(selected === emoji ? null : emoji, {
+      onSuccess: () => {
+        if (picker.current && keyboard.current) trigger.current?.focus({ preventScroll: true });
+        setOpen(false);
+        if (!prefersReducedMotion()) {
+          trigger.current?.animate?.([
+            { transform: "scale(.86)" }, { transform: "scale(1.2) rotate(-8deg)" }, { transform: "none" },
+          ], { duration: 280, easing: "ease-out" });
+        }
+      },
+    });
+  }
+
+  return <>
+    <button ref={trigger} type="button" aria-expanded={open} aria-haspopup="dialog"
+      aria-label={`${label} · ${total}`} title={save.isError ? error : label}
+      className="group mr-1 grid size-11 shrink-0 cursor-pointer place-items-center rounded-full text-muted sm:mr-2"
+      onClick={(event) => {
+        keyboard.current = event.detail === 0;
+        setOpen(!open);
+      }}>
+      <span aria-hidden="true" className={cx(
+        "relative grid size-8 place-items-center rounded-full transition-colors group-hover:bg-surface-2",
+        selected && "bg-surface-2 ring-1 ring-line-strong",
+        open && "bg-surface-2 text-body",
+      )}>
+        {featured ? (
+          <span className={cx("flex leading-none", secondary ? "-space-x-1.5 text-base" : "text-[18px]")}>
+            <span>{featured}</span>
+            {secondary && <span>{secondary}</span>}
+          </span>
+        ) :
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M13.5 2.6a9.5 9.5 0 1 0 7.9 8M8 14.5a4.8 4.8 0 0 0 8 0M18.5 2v6m-3-3h6" />
+            <path d="M9 10h.01M15 10h.01" strokeWidth="2.6" />
+          </svg>}
+        {(total > 0 || save.isError) && <span className={cx(
+          "absolute -right-1 -bottom-0.5 min-w-4 rounded-full px-1 text-[10px] font-semibold leading-4 tabular-nums",
+          save.isError ? "bg-danger text-white" : "bg-ink text-ink-text",
+        )}>{save.isError ? "!" : total > 99 ? "99+" : total}</span>}
+      </span>
+    </button>
+    {open && createPortal(
+      <div ref={picker} role="dialog" aria-label={label}
+        className="fixed z-[100] w-max max-w-[calc(100vw-1rem)] rounded-[28px] border border-line bg-overlay p-1 text-body shadow-xl">
+        <div className="flex items-center gap-1" aria-busy={save.isPending}>
+          {options.map(({ emoji, name, count }) => {
+            const active = selected === emoji;
+            return <button type="button" key={emoji} aria-pressed={active} aria-label={`${t(name)} · ${count}`}
+              title={active ? t("Remove reaction") : t(name)} aria-disabled={save.isPending}
+              className={cx(
+                "inline-flex h-11 min-w-11 cursor-pointer items-center justify-center gap-1 rounded-full px-2 transition aria-disabled:cursor-wait",
+                "motion-safe:hover:-translate-y-0.5 motion-safe:active:scale-95",
+                active ? "bg-ink text-ink-text" : "hover:bg-surface-2",
+              )}
+              onClick={() => choose(emoji)}>
+              <span aria-hidden="true" className="text-[22px] leading-none">{emoji}</span>
+              {count > 0 && <span className="text-xs font-medium tabular-nums">{count > 99 ? "99+" : count}</span>}
+            </button>;
+          })}
+        </div>
+        {save.isError && <p role="alert" className="max-w-56 px-3 py-1 text-xs text-danger">{error}</p>}
+      </div>, document.body,
+    )}
+  </>;
 }

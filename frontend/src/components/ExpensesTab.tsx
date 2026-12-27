@@ -198,10 +198,11 @@ export function ExpensesTab({ team }: { team: TeamDetail }) {
                   /* Two independent lines rather than two columns: the title
                      only competes with the total for width, not with the
                      longer "your share" line, so it truncates far later on a phone. */
-                  <div key={expense.id}>
+                  <div key={expense.id} className="flex items-center">
                     <Link
                       to={`/teams/${team.id}/expenses/${expense.id}`}
-                      className={cx("block select-none px-4 py-3.5 hover:bg-surface-2", ROW_PRESS)}
+                      className={cx("min-w-0 flex-1 select-none py-3.5 pl-4 hover:bg-surface-2",
+                        team.is_personal ? "pr-4" : "pr-1", ROW_PRESS)}
                     >
                       <div className="flex items-baseline justify-between gap-3">
                         <p className="min-w-0 truncate font-medium text-body">
@@ -237,7 +238,7 @@ export function ExpensesTab({ team }: { team: TeamDetail }) {
                         </p>}
                       </div>
                     </Link>
-                    {!team.is_personal && <ExpenseReactions expense={expense} readOnly={iPaid} />}
+                    {!team.is_personal && <ExpenseReactions expense={expense} />}
                   </div>
                 );
               })}
