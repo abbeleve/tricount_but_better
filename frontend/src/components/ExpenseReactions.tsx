@@ -1,23 +1,48 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { Link, useNavigate } from "react-router-dom";
+import { reactionChoices, type useExpenseTaps } from "../hooks/useExpenseTaps";
 import { keys } from "../hooks/queries";
 import { api } from "../lib/api";
 import { prefersReducedMotion } from "../lib/entrance";
 import { useI18n } from "../lib/i18n";
 import type { Expense, ExpenseList, ReactionEmoji, ReactionSummary } from "../lib/types";
-import { cx } from "./ui";
+import { cx, ROW_PRESS } from "./ui";
 
-const choices = [
-  ["💀", "Skull"], ["🤨", "Raised eyebrow"], ["🔥", "Fire"], ["🗿", "Moai"],
-] as const;
+interface SharedExpenseProps {
+  expense: Expense;
+  to: string;
+  taps: ReturnType<typeof useExpenseTaps>;
+  children: ReactNode;
+}
 
-/** Separate from the row link so reacting never opens the expense editor. */
-export function ExpenseReactions({ expense }: { expense: Expense }) {
+/** Pop up at the tap, then land on the badge. The glyph never catches input. */
+function flyToBadge(glyph: HTMLElement | null, point: { clientX: number; clientY: number }) {
+  if (!glyph?.animate || prefersReducedMotion()) return;
+  glyph.getAnimations?.().forEach((a) => a.cancel());
+  const box = glyph.getBoundingClientRect();
+  const dx = point.clientX - box.left - box.width / 2;
+  const dy = Math.max(-12, Math.min(12, point.clientY - box.top - box.height / 2));
+  const start = `translate(${dx}px, ${dy}px)`;
+  return glyph.animate([
+    { transform: `${start} scale(.25) rotate(-18deg)`, opacity: 0 },
+    { transform: `${start} scale(1.16) rotate(8deg)`, opacity: 1, offset: .24 },
+    { transform: `${start} scale(1)`, opacity: 1, offset: .45 },
+    { transform: `translate(${dx * .5}px, -14px) scale(.8)`, opacity: 1, offset: .73 },
+    { transform: "scale(.4)", opacity: 0 },
+  ], { duration: 540, easing: "ease-in-out" });
+}
+
+export function SharedExpenseRow({ expense, to, taps, children }: SharedExpenseProps) {
   const { t } = useI18n();
+  const navigate = useNavigate();
   const client = useQueryClient();
-  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<"react" | "favorite" | null>(null);
+  const open = mode !== null;
+  const editing = mode === "favorite";
   const trigger = useRef<HTMLButtonElement>(null);
+  const glyph = useRef<HTMLSpanElement>(null);
   const picker = useRef<HTMLDivElement>(null);
   const keyboard = useRef(false);
   const { id, team_id: teamId, reactions } = expense;
@@ -36,7 +61,7 @@ export function ExpenseReactions({ expense }: { expense: Expense }) {
   });
 
   const selected = save.isPending ? save.variables : reactions.mine;
-  const options = choices.map(([emoji, name]) => ({
+  const options = reactionChoices.map(([emoji, name]) => ({
     emoji, name,
     count: (reactions.counts[emoji] ?? 0) + Number(selected === emoji) - Number(reactions.mine === emoji),
   }));
@@ -66,7 +91,7 @@ export function ExpenseReactions({ expense }: { expense: Expense }) {
       (current ?? panel.querySelector("button"))?.focus({ preventScroll: true });
     }
 
-    const dismiss = () => setOpen(false);
+    const dismiss = () => setMode(null);
     const outside = (event: Event) => {
       const target = event.target as Node;
       if (!button.contains(target) && !panel.contains(target)) dismiss();
@@ -89,15 +114,23 @@ export function ExpenseReactions({ expense }: { expense: Expense }) {
       document.removeEventListener("scroll", dismiss, true);
       window.removeEventListener("resize", dismiss);
     };
-  }, [open, save.isError]);
+  }, [open, editing, save.isError]);
 
-  function choose(emoji: ReactionEmoji) {
+  function choose(emoji: ReactionEmoji, point?: { clientX: number; clientY: number }) {
+    if (editing && !point) {
+      taps.remember(emoji);
+      setMode("react");
+      return;
+    }
     if (save.isPending) return;
-    save.mutate(selected === emoji ? null : emoji, {
+    const next = selected === emoji ? null : emoji;
+    const flight = next && point ? flyToBadge(glyph.current, point) : undefined;
+    save.mutate(next, {
+      onError: () => flight?.cancel(),
       onSuccess: () => {
         if (picker.current && keyboard.current) trigger.current?.focus({ preventScroll: true });
-        setOpen(false);
-        if (!prefersReducedMotion()) {
+        setMode(null);
+        if (!flight && !prefersReducedMotion()) {
           trigger.current?.animate?.([
             { transform: "scale(.86)" }, { transform: "scale(1.2) rotate(-8deg)" }, { transform: "none" },
           ], { duration: 280, easing: "ease-out" });
@@ -106,14 +139,25 @@ export function ExpenseReactions({ expense }: { expense: Expense }) {
     });
   }
 
-  return <>
+  return <div className="flex items-center">
+    <Link to={to} data-expense-tap=""
+      className={cx("min-w-0 flex-1 touch-manipulation select-none py-3.5 pl-4 pr-1 hover:bg-surface-2", ROW_PRESS)}
+      onAuxClick={taps.cancel}
+      onClick={(event) => taps.click(id, event, () => navigate(to), () => choose(taps.favorite, event))}>
+      {children}
+    </Link>
     <button ref={trigger} type="button" aria-expanded={open} aria-haspopup="dialog"
       aria-label={`${label} · ${total}`} title={save.isError ? error : label}
-      className="group mr-1 grid size-11 shrink-0 cursor-pointer place-items-center rounded-full text-muted sm:mr-2"
+      className="group relative mr-1 grid size-11 shrink-0 cursor-pointer touch-manipulation place-items-center rounded-full text-muted sm:mr-2"
       onClick={(event) => {
+        taps.cancel();
         keyboard.current = event.detail === 0;
-        setOpen(!open);
+        setMode(open ? null : "react");
       }}>
+      <span ref={glyph} aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-10 grid place-items-center text-[36px] leading-none opacity-0">
+        {taps.favorite}
+      </span>
       <span aria-hidden="true" className={cx(
         "relative grid size-8 place-items-center rounded-full transition-colors group-hover:bg-surface-2",
         selected && "bg-surface-2 ring-1 ring-line-strong",
@@ -136,27 +180,40 @@ export function ExpenseReactions({ expense }: { expense: Expense }) {
         )}>{save.isError ? "!" : total > 99 ? "99+" : total}</span>}
       </span>
     </button>
+    {!open && save.isError && <span className="sr-only" role="alert">{error}</span>}
     {open && createPortal(
-      <div ref={picker} role="dialog" aria-label={label}
-        className="fixed z-[100] w-max max-w-[calc(100vw-1rem)] rounded-[28px] border border-line bg-overlay p-1 text-body shadow-xl">
+      <div ref={picker} role="dialog" aria-label={editing ? t("Choose a quick reaction") : label}
+        className="fixed z-[100] w-max max-w-[calc(100vw-1rem)] rounded-[24px] border border-line bg-overlay p-1 text-body shadow-xl">
         <div className="flex items-center gap-1" aria-busy={save.isPending}>
           {options.map(({ emoji, name, count }) => {
-            const active = selected === emoji;
-            return <button type="button" key={emoji} aria-pressed={active} aria-label={`${t(name)} · ${count}`}
-              title={active ? t("Remove reaction") : t(name)} aria-disabled={save.isPending}
+            const active = (editing ? taps.favorite : selected) === emoji;
+            return <button type="button" key={emoji} aria-pressed={active}
+              aria-label={editing ? t(name) : `${t(name)} · ${count}`}
+              title={active && !editing ? t("Remove reaction") : t(name)} aria-disabled={save.isPending}
               className={cx(
-                "inline-flex h-11 min-w-11 cursor-pointer items-center justify-center gap-1 rounded-full px-2 transition aria-disabled:cursor-wait",
+                "inline-flex h-11 min-w-11 grow cursor-pointer items-center justify-center gap-1 rounded-full px-2 transition aria-disabled:cursor-wait",
                 "motion-safe:hover:-translate-y-0.5 motion-safe:active:scale-95",
                 active ? "bg-ink text-ink-text" : "hover:bg-surface-2",
               )}
               onClick={() => choose(emoji)}>
               <span aria-hidden="true" className="text-[22px] leading-none">{emoji}</span>
-              {count > 0 && <span className="text-xs font-medium tabular-nums">{count > 99 ? "99+" : count}</span>}
+              {!editing && count > 0 && <span className="text-xs font-medium tabular-nums">{count > 99 ? "99+" : count}</span>}
             </button>;
           })}
         </div>
+        <button type="button" disabled={save.isPending} aria-label={editing ? t("Back") : t("Change double-tap reaction")}
+          className="mt-1 flex min-h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-full bg-surface-2 px-2 text-xs text-muted hover:text-body"
+          onClick={() => setMode(editing ? "react" : "favorite")}>
+          {editing ? <>← {t("Choose a quick reaction")}</> : <>
+            {t("Double tap")} <span className="text-base">{taps.favorite}</span>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4 20l5-1 12-12-4-4L5 15zM14 6l4 4" />
+            </svg>
+          </>}
+        </button>
         {save.isError && <p role="alert" className="max-w-56 px-3 py-1 text-xs text-danger">{error}</p>}
       </div>, document.body,
     )}
-  </>;
+  </div>;
 }

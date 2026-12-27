@@ -3,7 +3,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { prefersReducedMotion } from "../lib/entrance";
 import { useI18n } from "../lib/i18n";
 import { mountJar } from "../lib/jar";
-import { CAPACITY, gravity } from "../lib/jar-motion";
+import { CAPACITY } from "../lib/jar-motion";
+import { watchJarSensors, type SensorState } from "../lib/jar-sensors";
 import { formatMoney } from "../lib/money";
 import { budgetCoinCount } from "../lib/spending";
 import type { BudgetTotals } from "../lib/types";
@@ -21,44 +22,43 @@ function BalanceJar({ totals, currency, ledgerId, fresh }: SummaryProps) {
   const client = useQueryClient();
   const host = useRef<HTMLSpanElement>(null);
   const jar = useRef<ReturnType<typeof mountJar> | null>(null);
-  const [motion, setMotion] = useState<"off" | "on" | "blocked">("off");
+  const stopSensors = useRef<(() => void) | null>(null);
+  const [motion, setMotion] = useState<SensorState>("off");
   const [notice, setNotice] = useState("");
   const count = budgetCoinCount(totals, CAPACITY);
   const label = t("Remaining overall");
   const amount = formatMoney(totals.remaining, currency);
   const negative = totals.remaining < 0;
   const action = t("Shake the jar");
-  const sensor = window.DeviceOrientationEvent as (typeof DeviceOrientationEvent & {
-    requestPermission?: () => Promise<string>;
-  }) | undefined;
+  const canShake = typeof window.DeviceMotionEvent !== "undefined";
+  const sensor = canShake || typeof window.DeviceOrientationEvent !== "undefined";
+  const sensorLabel = t(canShake ? "Tilt and shake your phone" : "Tilt coins with your phone");
+  const enabled = motion === "on" || motion === "tilt" || motion === "pending";
 
-  async function toggleMotion() {
-    if (motion === "on") { setMotion("off"); return; }
-    try {
-      const allowed = !sensor?.requestPermission || await sensor.requestPermission() === "granted";
-      setMotion(allowed ? "on" : "blocked");
-    } catch { setMotion("blocked"); }
+  function shake(source: "tap" | "phone") {
+    const event = jar.current?.shake(prefersReducedMotion(), source);
+    if (event) setNotice(event === "burst" ? "Coin storm!" : event === "diamond" ? "You found a diamond!" : "");
+    return !!event;
   }
 
-  useEffect(() => {
-    if (motion !== "on") return;
-    const timer = window.setTimeout(() => setMotion("blocked"), 4000);
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
-    function stop() { if (reduced.matches) setMotion("off"); }
-    function orient(event: DeviceOrientationEvent) {
-      if (event.beta === null || event.gamma === null || document.hidden) return;
-      window.clearTimeout(timer);
-      jar.current?.lean(gravity(event.beta, event.gamma, window.screen.orientation?.angle ?? window.orientation ?? 0));
-    }
-    reduced.addEventListener("change", stop);
-    window.addEventListener("deviceorientation", orient);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("deviceorientation", orient);
-      reduced.removeEventListener("change", stop);
-      jar.current?.lean(0);
-    };
-  }, [motion]);
+  function toggleMotion() {
+    stopSensors.current?.();
+    setNotice("");
+    if (enabled || prefersReducedMotion()) { setMotion("off"); return; }
+    setMotion("pending");
+    stopSensors.current = watchJarSensors(
+      host.current!,
+      value => jar.current?.lean(value),
+      () => shake("phone"),
+      state => {
+        setMotion(state);
+        if (state === "on") setNotice("Shake your phone to hear the coins");
+        if (state === "tilt" && canShake) setNotice("Tilt only. Shake unavailable.");
+      },
+    );
+  }
+
+  useEffect(() => () => stopSensors.current?.(), []);
 
   useEffect(() => {
     if (!notice) return;
@@ -96,18 +96,15 @@ function BalanceJar({ totals, currency, ledgerId, fresh }: SummaryProps) {
   return <div className="relative col-span-2 row-start-1 w-full max-w-[21rem] justify-self-center sm:col-span-1 sm:col-start-2">
     <button type="button" title={action} aria-label={`${label}: ${amount}. ${action}`}
       className="relative block aspect-[9/8] w-full cursor-pointer rounded-control"
-      onClick={() => {
-        const event = jar.current?.shake(prefersReducedMotion());
-        if (event) setNotice(event === "burst" ? "Coin storm!" : event === "diamond" ? "You found a diamond!" : "");
-      }}>
+      onClick={() => shake("tap")}>
       <span ref={host} className="budget-jar peer absolute inset-0 block" aria-hidden="true" />
       <span className="hidden flex-col gap-1 peer-empty:flex">
         <span className="text-sm text-muted">{label}</span>
         <strong className="text-lg [overflow-wrap:anywhere]">{amount}</strong>
       </span>
     </button>
-    {sensor && navigator.maxTouchPoints > 0 && <button type="button" onClick={toggleMotion} aria-pressed={motion === "on"}
-      aria-label={t("Tilt coins with your phone")} title={t("Tilt coins with your phone")}
+    {sensor && navigator.maxTouchPoints > 0 && <button type="button" onClick={toggleMotion} aria-pressed={enabled}
+      aria-label={sensorLabel} title={sensorLabel}
       className="absolute right-0 top-0 grid size-11 place-items-center rounded-full text-muted hover:bg-surface-2 aria-pressed:bg-surface-2 aria-pressed:text-body motion-reduce:hidden">
       <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
         <g transform="rotate(22 12 12)"><rect x="7" y="3" width="10" height="18" rx="2" /><path d="M11 18h2" /></g>

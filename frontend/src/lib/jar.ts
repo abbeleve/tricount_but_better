@@ -112,10 +112,10 @@ export function mountJar(host: HTMLElement, count: number, label: string, amount
     balanceChange(previous: number, incoming: boolean) {
       flight(incoming ? "income" : "expense", previous);
     },
-    shake(reducedMotion: boolean) {
-      if (stopFlight) return;
+    shake(reducedMotion: boolean, source: "tap" | "phone" = "tap") {
+      if (stopFlight || (source === "phone" && (!count || reducedMotion))) return;
       rare = count > 0 && Math.random() < .025;
-      if (rapidTap(taps, performance.now()) && !reducedMotion) {
+      if (source === "tap" && rapidTap(taps, performance.now()) && !reducedMotion) {
         flight("burst", count);
         return "burst";
       }

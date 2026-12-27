@@ -5,7 +5,7 @@ import ts from "typescript";
 
 const source = await readFile(new URL("../src/lib/jar-motion.ts", import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
-const { pile, shuffleCoins, rollCoins, rapidTap, gravity, jewel, CAPACITY, COIN_RADIUS, COIN_HEIGHT } =
+const { pile, shuffleCoins, rollCoins, rapidTap, shakeDetector, gravity, jewel, CAPACITY, COIN_RADIUS, COIN_HEIGHT } =
   await import(`data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
 
 function halfHeight({ rx, ry, rz }) {
@@ -49,6 +49,37 @@ test("A storm needs ten taps in a rolling three-second window and resets after f
   assert.equal(rapidTap(taps, 3001), false);
   assert.equal(rapidTap(taps, 3010), true);
   assert.equal(rapidTap(taps, 3100), false);
+});
+
+test("A shake needs strong opposed impulses close in time, then waits for the coins to settle", () => {
+  const detect = shakeDetector();
+  const sample = (ms, x, y = 0, z = 0) => detect({ acceleration: { x, y, z } }, ms);
+  assert.equal(detect({ acceleration: null }, 0), null);
+  assert.equal(sample(10, NaN), null);
+  assert.equal(sample(20, 6), false);
+  assert.equal(sample(80, -6), false);
+  assert.equal(sample(110, 17), false);
+  assert.equal(sample(200, 21), false);
+  assert.equal(sample(280, 0, 17), false);
+  assert.equal(sample(520, -16), false, "original bump has expired");
+  assert.equal(sample(525, 16), false, "not two readings from one spike");
+  assert.equal(sample(620, 16), true);
+  assert.equal(sample(710, -16), false);
+  assert.equal(sample(800, 16), false);
+  assert.equal(sample(1700, 0, 9, -15), false);
+  assert.equal(sample(1800, 0, -8, 17), true);
+});
+
+test("Gravity-only sensors ignore a slow screen rotation and respond to a shake", () => {
+  const detect = shakeDetector();
+  const sample = (ms, x, y, z) => detect({ accelerationIncludingGravity: { x, y, z } }, ms);
+  for (let i = 0; i <= 50; i++) {
+    const angle = i * Math.PI / 100;
+    assert.equal(sample(20 * i, 9.81 * Math.cos(angle), 9.81 * Math.sin(angle), 0), false);
+  }
+  assert.equal(sample(2000, 0, 9.81, 0), false);
+  assert.equal(sample(2020, 0, 9.81, -15), false);
+  assert.equal(sample(2110, 0, 9.81, 14), true);
 });
 
 test("A pile is stable, touches the floor and grows without disturbing earlier coins", () => {

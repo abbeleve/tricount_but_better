@@ -31,6 +31,52 @@ export function rapidTap(taps: number[], now: number) {
   return true;
 }
 
+type Reading = DeviceMotionEvent["acceleration"];
+type Vector = { x: number; y: number; z: number };
+
+function usable(v: Reading): v is Vector {
+  return !!v && Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
+}
+
+/** Two strong, opposing impulses distinguish a deliberate shake from a tilt
+ * or a single bump. Return null if the device sent no usable acceleration. */
+export function shakeDetector() {
+  let baseline: Vector | undefined;
+  let last = -Infinity, cooldown = -Infinity;
+  let peak: (Vector & { time: number; strength: number }) | undefined;
+  return (event: DeviceMotionEvent, now: number): boolean | null => {
+    const linear = event.acceleration;
+    const raw = event.accelerationIncludingGravity;
+    let v: Vector;
+    if (usable(linear)) {
+      v = linear;
+    } else if (usable(raw)) {
+      // Older phones only supply the combined reading. Follow slow changes
+      // in gravity as the screen turns, leaving the short impulses intact.
+      if (!baseline || now - last > 500) baseline = { x: raw.x, y: raw.y, z: raw.z };
+      v = { x: raw.x - baseline.x, y: raw.y - baseline.y, z: raw.z - baseline.z };
+      const alpha = Math.min(1, (now - last) / 350);
+      baseline.x += v.x * alpha;
+      baseline.y += v.y * alpha;
+      baseline.z += v.z * alpha;
+      last = now;
+    } else return null;
+
+    if (now < cooldown) return false;
+    const strength = Math.hypot(v.x, v.y, v.z);
+    if (strength < 11) return false; // m/s², above normal hand movements
+    if (peak && now - peak.time <= 340) {
+      const dot = peak.x * v.x + peak.y * v.y + peak.z * v.z;
+      if (now - peak.time >= 35 && dot < -.5 * strength * peak.strength) {
+        peak = undefined;
+        cooldown = now + DURATION_MS + 150;
+        return true;
+      }
+    } else peak = { x: v.x, y: v.y, z: v.z, time: now, strength };
+    return false;
+  };
+}
+
 const FLOOR = .12, LID = 1.69, WALL = .94;
 const HALF = COIN_HEIGHT / 2;
 const TRAVEL = WALL - Math.hypot(COIN_RADIUS, HALF);

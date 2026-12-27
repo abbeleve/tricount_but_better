@@ -49,8 +49,10 @@ Photograph the receipt, and a vision model reads it into editable line items.
   current group price. Shuffle the product or try a custom price without saving it.
 - **Reactions** — tap the smiley or reaction badge on the right of any shared
   purchase, including your own. Choose 💀, 🤨, 🔥 or 🗿 in the floating picker.
-  Each person gets one reaction per expense. Select it again to remove it or
-  pick a different one. A deleted expense goes through a little paper shredder once
+  Double-tap or double-click the purchase to toggle your favorite (🔥 by
+  default). Use **Double tap** in the picker to change that shortcut for this
+  account on this device. Each person gets one reaction per expense.
+  A deleted expense goes through a little paper shredder once
   the server confirms the deletion.
 - **Monthly awards** — open **People** to see the winners for a month. Tap an
   avatar for that member's collection. Everyone tied for first earns a badge.
@@ -64,7 +66,9 @@ Photograph the receipt, and a vision model reads it into editable line items.
   amount and the coins show the share of income left after expenses. Tap the
   jar to make it hop, shuffle the coins and occasionally uncover a diamond.
   Ten taps in three seconds send the lid and coins flying. On supported phones,
-  enable the tilt control to roll the coins. When you revisit a budget, the
+  tap the phone icon to enable motion. Tilt to roll the coins or shake the
+  phone to shuffle them with a short clink and light vibration where supported.
+  Tap the icon again to turn motion off. When you revisit a budget, the
   jar animates changes since the last confirmed balance in the session.
   Choosing a month changes the chart and income list. **My budget** is private to you. It
   deducts your personal purchases and your share of shared expenses, regardless
