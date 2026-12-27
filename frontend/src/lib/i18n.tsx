@@ -31,6 +31,7 @@ const russian: Record<string, string> = {
   "Everyone in the team can see and edit shared income. Only shared purchases are deducted.": "Все участники группы могут видеть и менять общие доходы. Из них вычитаются только общие расходы.",
   "Income": "Доходы",
   "Remaining overall": "Остаток за всё время",
+  "Shake the jar": "Встряхнуть банку",
   "Income this month": "Доходы за месяц",
   "Add income": "Добавить доход",
   "Income source (optional)": "Источник дохода (необязательно)",
