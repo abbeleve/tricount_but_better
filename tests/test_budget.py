@@ -51,6 +51,7 @@ def test_budget_uses_calendar_months_and_signed_expenses(client, team, alice, bo
         "overall": zero,
         "entries": [],
         "history": [],
+        "spending": [],
     }
     _buy(client, team, alice, 12000, "2024-02-01", alice, bob)
     _buy(client, team, alice, -500, "2024-02-29", alice)
@@ -90,6 +91,10 @@ def test_budget_uses_calendar_months_and_signed_expenses(client, team, alice, bo
             {"date": "2023-09-01", "income": 20000, "spent": 0},
             {"date": "2024-02-01", "income": 1000, "spent": 6000},
             {"date": "2024-02-29", "income": 3000, "spent": -500},
+        ],
+        "spending": [
+            {"date": "2024-02-01", "total": 6000, "expense_count": 1},
+            {"date": "2024-02-29", "total": -500, "expense_count": 1},
         ],
     }
     assert client.get(f"{base}/balances", headers=alice.headers).json() == balances
@@ -143,6 +148,10 @@ def test_personal_budget_counts_only_owned_income_and_shares(
         {"date": "2024-02-03", "income": 0, "spent": 500},
         {"date": "2024-02-05", "income": 0, "spent": 900},
         {"date": "2024-02-08", "income": 4000, "spent": 0},
+    ]
+    assert mine["spending"] == [
+        {"date": "2024-02-03", "total": 500, "expense_count": 1},
+        {"date": "2024-02-05", "total": 900, "expense_count": 1},
     ]
     assert _budget(client, other, carol)["overall"]["remaining"] == -1050
     path = f"/api/teams/{private}/budget"

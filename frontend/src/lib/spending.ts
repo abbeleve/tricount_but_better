@@ -1,4 +1,4 @@
-import type { DailySpending, PersonSpending } from "./types";
+import type { Budget, BudgetTotals, DailySpending, PersonSpending } from "./types";
 
 export type SpendingPeriod = "week" | "month" | "year";
 export const SPENDING_PERIODS: SpendingPeriod[] = ["week", "month", "year"];
@@ -88,9 +88,76 @@ export function chartDomain(values: (number | null)[]): { min: number; max: numb
 export type SpendingMeasure = "paid" | "share";
 export const SPENDING_MEASURES: SpendingMeasure[] = ["share", "paid"];
 
+export interface SpendingScope {
+  teamId: string;
+  currency: string;
+  person?: { ids: string[]; name: string; measure: SpendingMeasure };
+}
+
+export interface ExpenseAnchor {
+  x: number;
+  y: number;
+  trigger: HTMLElement | SVGRectElement;
+  keyboard: boolean;
+}
+
+export function expenseAnchor(trigger: ExpenseAnchor["trigger"], pointer?: { clientX: number; clientY: number }): ExpenseAnchor {
+  if (pointer) return { x: pointer.clientX, y: pointer.clientY, trigger, keyboard: false };
+  const rect = trigger.getBoundingClientRect();
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, trigger, keyboard: true };
+}
+
+/** Anchor the near edge so the popup grows away from the tap as receipts load. */
+export function expensePosition({ x, y }: Pick<ExpenseAnchor, "x" | "y">, width: number, height: number) {
+  const gap = 10;
+  const box = Math.min(352, width - gap * 2);
+  const left = x + box + 2 * gap <= width ? x + gap : Math.max(gap, x - gap - box);
+  const above = y > height / 2;
+  const offset = (above ? height - y : y) + gap;
+  return {
+    left, width: box, maxHeight: Math.min(400, height - offset - gap),
+    ...(above ? { bottom: offset } : { top: offset }),
+  };
+}
+
+export function spendingParams(
+  start: string, end: string, today: string, person?: SpendingScope["person"], category?: string,
+) {
+  const params = new URLSearchParams({ start, end: end > today ? addDays(today, 1) : end });
+  if (person) {
+    params.set("measure", person.measure);
+    for (const id of person.ids) params.append("person", id);
+  }
+  if (category) params.set("category", category);
+  return params.toString();
+}
+
+/** The jar shows how much income is left. Refunds can exceed all recorded spending. */
+export function budgetCoinCount({ income, remaining }: BudgetTotals, capacity: number): number {
+  if (remaining <= 0) return 0;
+  if (remaining >= income) return capacity;
+  return Math.max(1, Math.round(remaining / income * capacity));
+}
+
+/** Include entries dated later in the selected month. */
+export function budgetDays(month: string, budget: Pick<Budget, "entries" | "spending">) {
+  const income = new Map<string, number>();
+  for (const entry of budget.entries) {
+    income.set(entry.received_at, (income.get(entry.received_at) ?? 0) + entry.amount);
+  }
+  const spending = new Map(budget.spending.map((day) => [day.date, day.total]));
+  const last = calendarDate(`${month}-01`);
+  last.setUTCMonth(last.getUTCMonth() + 1, 0);
+  return Array.from({ length: last.getUTCDate() }, (_, i) => {
+    const date = `${month}-${String(i + 1).padStart(2, "0")}`;
+    return { date, income: income.get(date) ?? 0, spent: spending.get(date) ?? 0, hasExpenses: spending.has(date) };
+  });
+}
+
 export interface SpendingSeries {
   /** A user id, or "others" for everyone folded together past the last hue. */
   id: string;
+  ids: string[];
   name: string;
   isMember: boolean;
   days: DailySpending[];
@@ -101,11 +168,12 @@ export interface SpendingSeries {
  * last hue's place goes to everyone from there on, as one "others" series. */
 export function personSeries(people: PersonSpending[], measure: SpendingMeasure, limit = 8): SpendingSeries[] {
   const series = people.map((person) => ({
-    id: person.user_id, name: person.display_name, isMember: person.is_member, days: person[measure],
+    id: person.user_id, ids: [person.user_id], name: person.display_name, isMember: person.is_member, days: person[measure],
   }));
   if (series.length <= limit) return series;
   const rest = series.slice(limit - 1);
   return [...series.slice(0, limit - 1), {
-    id: "others", name: "", isMember: true, days: rest.flatMap((person) => person.days),
+    id: "others", ids: rest.map((person) => person.id), name: "", isMember: true,
+    days: rest.flatMap((person) => person.days),
   }];
 }

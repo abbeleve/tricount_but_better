@@ -27,6 +27,8 @@ import type {
   Shop,
   PeopleSpending,
   Spending,
+  SpendingCategory,
+  SpendingExpense,
   TeamDetail,
   TeamSummary,
 } from "../lib/types";
@@ -125,10 +127,24 @@ export const useSpending = (teamId: string) =>
     queryFn: ({ signal }) => api<Spending>(`/teams/${teamId}/spending`, { signal }),
   });
 
+export const useSpendingCategories = (teamId: string, params: string) =>
+  useQuery({
+    queryKey: [...keys.spending(teamId), "categories", params],
+    queryFn: ({ signal }) => api<SpendingCategory[]>(`/teams/${teamId}/spending/categories?${params}`, { signal }),
+  });
+
+export const useSpendingExpenses = (teamId: string, params: string) =>
+  useQuery({
+    queryKey: [...keys.spending(teamId), "expenses", params],
+    queryFn: ({ signal }) => api<SpendingExpense[]>(`/teams/${teamId}/spending/expenses?${params}`, { signal }),
+  });
+
 export const useBudget = (ledger: TeamDetail, month: string) =>
   useQuery({
     queryKey: [...keys.budget(ledger.parent_team_id ?? ledger.id), ledger.id, month],
     queryFn: ({ signal }) => api<Budget>(`/teams/${ledger.id}/budget?month=${month}-01`, { signal }),
+    // LedgerBudget is keyed by ledger id. Only its all-time summary stays visible between months.
+    placeholderData: keepPreviousData,
   });
 
 export function useIncomeActions(ledger: TeamDetail) {

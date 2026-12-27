@@ -1,12 +1,15 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { useI18n } from "../lib/i18n";
 import { exponentFor, formatMoney } from "../lib/money";
 import { smoothChartPath } from "../lib/chart-path";
-import { chartDomain, spendingChange, type SpendingBucket, type SpendingPeriod } from "../lib/spending";
+import {
+  chartDomain, expenseAnchor, spendingChange, type ExpenseAnchor, type SpendingBucket, type SpendingMeasure, type SpendingPeriod, type SpendingScope,
+} from "../lib/spending";
 import { compactMoney, periodLabel, spendingDate } from "../lib/spending-format";
+import { ExpensePopover, SpendingDetails } from "./SpendingDetails";
 import { cx } from "./ui";
 
-type ChartBucket = Pick<SpendingBucket, "start" | "total">;
+type ChartBucket = Pick<SpendingBucket, "start" | "total"> & Partial<Pick<SpendingBucket, "end" | "expenseCount">>;
 
 function bucketLabel(bucket: ChartBucket, period: SpendingPeriod, language: string) {
   return period === "year"
@@ -37,6 +40,41 @@ function bucketDate(bucket: ChartBucket, period: SpendingPeriod, language: strin
   return spendingDate(bucket.start, language, period === "year" ? { day: undefined, month: "long", year: "numeric" } : { year: "numeric" });
 }
 
+/** Preview on hover or focus. Only a click, tap or keyboard activation opens purchases. */
+function useChartSelection(
+  columns: ChartBucket[], period: SpendingPeriod, scope?: SpendingScope, previous: SpendingBucket[] = [],
+) {
+  const { language } = useI18n();
+  const [selected, setSelected] = useState(Math.max(0, columns.filter((b) => b.total !== null).length - 1));
+  const [anchor, setAnchor] = useState<ExpenseAnchor | null>(null);
+  const known = (index: number) => [columns[index], previous[index]].filter((bucket) => bucket && bucket.total !== null);
+  function pointEvents(index: number) {
+    const canOpen = scope && known(index).length > 0;
+    const activate = (trigger: SVGRectElement, pointer?: MouseEvent<SVGRectElement>) => {
+      setSelected(index);
+      setAnchor(canOpen ? expenseAnchor(trigger, pointer) : null);
+    };
+    return {
+      "aria-haspopup": canOpen ? "dialog" as const : undefined,
+      "aria-expanded": canOpen ? !!anchor && selected === index : undefined,
+      onMouseEnter: () => { if (!anchor) setSelected(index); },
+      onFocus: () => setSelected(index),
+      onClick: (event: MouseEvent<SVGRectElement>) => activate(event.currentTarget, event.detail ? event : undefined),
+      onKeyDown: (event: KeyboardEvent<SVGRectElement>) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          activate(event.currentTarget);
+        }
+      },
+    };
+  }
+  const popover = anchor && scope && <ExpensePopover scope={scope} anchor={anchor} setAnchor={setAnchor}
+    ranges={known(selected).map((bucket) => ({
+      start: bucket.start, end: bucket.end ?? bucket.start, label: bucketDate(bucket, period, language),
+    }))} />;
+  return { selected, pointEvents, popover };
+}
+
 /** How this period compares with the last, as a coloured badge. */
 export function SpendingChange({ current, previous }: { current: number; previous: number }) {
   const { t, language } = useI18n();
@@ -55,8 +93,10 @@ export function SpendingChange({ current, previous }: { current: number; previou
   </span>;
 }
 
-export function SpendingComparisonChart({ current, previous, currency, period, label, color = "var(--chart-spending)" }: {
+export function SpendingComparisonChart({ current, previous, currency, scope, period, label, color = "var(--chart-spending)" }: {
   current: SpendingBucket[]; previous: SpendingBucket[]; currency: string; period: SpendingPeriod;
+  /** Only spending charts have receipts to open. Savings share this renderer. */
+  scope?: SpendingScope;
   /** What the chart shows, for its accessible name; spending by default. */
   label?: string;
   /** The selected period's hue; a person's own when the chart is about one person. */
@@ -65,8 +105,7 @@ export function SpendingComparisonChart({ current, previous, currency, period, l
   const { t, language } = useI18n();
   const title = label ?? t("Spending comparison chart");
   const id = useId().replace(/:/g, "");
-  const initialSelected = Math.max(0, current.filter((b) => b.total !== null).length - 1);
-  const [selected, setSelected] = useState(initialSelected);
+  const { selected, pointEvents, popover } = useChartSelection(current, period, scope, previous);
   const [scroller, chartWidth] = useChartWidth();
   const count = Math.max(current.length, previous.length);
   const values = [...current, ...previous].map((b) => b.total);
@@ -130,27 +169,31 @@ export function SpendingComparisonChart({ current, previous, currency, period, l
               <g key={i}>
                 {(i % step === 0 || i === count - 1) && <text x={x(i)} y="247" textAnchor="middle" fill="var(--text-muted)" fontSize="11">{bucketLabel(bucket, period, language)}</text>}
                 <rect x={Math.max(left - 8, x(i) - (right - left) / (count - 1) / 2)} y={top}
-                  width={(right - left) / (count - 1)} height={bottom - top} fill="transparent"
+                  width={(right - left) / (count - 1)} height={254 - top} fill="transparent"
                   role="button" tabIndex={0} aria-pressed={selected === i}
                   aria-label={`${bucketLabel(bucket, period, language)}: ${t("Selected period")} ${value(current[i])}; ${t("Previous period")} ${value(previous[i])}`}
-                  className="cursor-pointer [&:focus:not(:focus-visible)]:outline-none" onMouseEnter={() => setSelected(i)} onFocus={() => setSelected(i)} onClick={() => setSelected(i)}
-                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelected(i); } }} />
+                  className="cursor-pointer [&:focus:not(:focus-visible)]:outline-none" {...pointEvents(i)} />
               </g>
             );
           })}
         </svg>
       </div>
       <div className="mt-3 grid gap-2 rounded-control bg-surface-2 px-3 py-2.5 text-[12px] sm:grid-cols-2" aria-live="polite" aria-atomic="true">
-        <p className="min-w-0 text-muted"><span className="mr-2 inline-block size-2 rounded-full" style={{ background: color }} />
-          {a ? bucketDate(a, period, language) : t("No matching day")}
-          <span className="ml-2 tabular font-medium text-body">{value(a)}</span>
-        </p>
-        <p className="min-w-0 text-muted"><span className="mr-2 inline-block w-3 border-t-2 border-dashed border-muted" />
-          {b ? bucketDate(b, period, language) : t("No matching day")}
-          <span className="ml-2 tabular font-medium text-body">{value(b)}</span>
-        </p>
+        {[a, b].map((bucket, i) => {
+          const date = bucket ? bucketDate(bucket, period, language) : t("No matching day");
+          return <div key={i} className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-muted">
+            <span>{i === 0
+              ? <span className="mr-2 inline-block size-2 rounded-full" style={{ background: color }} />
+              : <span className="mr-2 inline-block w-3 border-t-2 border-dashed border-muted" />}
+              {date}<span className="ml-2 tabular font-medium text-body">{value(bucket)}</span>
+            </span>
+          </div>;
+        })}
       </div>
-      <p className="mt-2 text-[11px] text-muted">{t("Tap or focus a point to see exact amounts. Future dates are left blank.")}</p>
+      {popover}
+      <p className="mt-2 text-[11px] text-muted">{t(scope
+        ? "Tap the chart to see purchases and open a receipt."
+        : "Tap or focus a point to see exact amounts. Future dates are left blank.")}</p>
     </div>
   );
 }
@@ -214,19 +257,21 @@ export function SpendingHistoryChart({ buckets, period, currency, onSelect }: {
 
 interface ChartLine {
   id: string;
+  ids?: string[];
   name: string;
   color: string;
   buckets: ChartBucket[];
 }
 
-export function TimeSeriesChart({ lines, period, currency, label, onPick, stepped = false, hint }: {
+export function TimeSeriesChart({ lines, period, currency, label, onPick, scope, measure, stepped = false, hint }: {
   lines: ChartLine[]; period: SpendingPeriod; currency: string; label: string;
+  scope?: SpendingScope; measure?: SpendingMeasure;
   onPick?: (id: string) => void; stepped?: boolean; hint?: string;
 }) {
   const { t, language } = useI18n();
   const columns = lines[0]?.buckets ?? [];
   const count = columns.length;
-  const [selected, setSelected] = useState(Math.max(0, columns.filter((b) => b.total !== null).length - 1));
+  const { selected, pointEvents, popover } = useChartSelection(columns, period, scope);
   const [scroller, chartWidth] = useChartWidth();
   const values = lines.flatMap((line) => line.buckets.map((b) => b.total));
   const domain = chartDomain(values);
@@ -285,11 +330,10 @@ export function TimeSeriesChart({ lines, period, currency, label, onPick, steppe
           {columns.map((bucket, i) => (
             <g key={bucket.start}>
               {(i % step === 0 || i === count - 1) && <text x={x(i)} y="247" textAnchor="middle" fill="var(--text-muted)" fontSize="11">{bucketLabel(bucket, period, language)}</text>}
-              <rect x={Math.max(left - 8, x(i) - gap / 2)} y={top} width={gap} height={bottom - top} fill="transparent"
+              <rect x={Math.max(left - 8, x(i) - gap / 2)} y={top} width={gap} height={254 - top} fill="transparent"
                 role="button" tabIndex={0} aria-pressed={selected === i}
                 aria-label={`${bucketLabel(bucket, period, language)}: ${lines.map((line) => `${line.name} ${value(line.buckets[i])}`).join("; ")}`}
-                className="cursor-pointer [&:focus:not(:focus-visible)]:outline-none" onMouseEnter={() => setSelected(i)} onFocus={() => setSelected(i)} onClick={() => setSelected(i)}
-                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelected(i); } }} />
+                className="cursor-pointer [&:focus:not(:focus-visible)]:outline-none" {...pointEvents(i)} />
             </g>
           ))}
         </svg>
@@ -302,11 +346,20 @@ export function TimeSeriesChart({ lines, period, currency, label, onPick, steppe
               <span className="inline-block size-2 shrink-0 self-center rounded-full" style={{ background: line.color }} />
               <span className="truncate">{line.name}</span>
             </span>
-            <span className="shrink-0 tabular font-medium text-body">{value(line.buckets[selected])}</span>
+            {scope && measure && line.ids && column.end && (line.buckets[selected].expenseCount ?? 0) > 0
+              ? <SpendingDetails start={column.start} end={column.end} label={bucketDate(column, period, language)}
+                scope={{ ...scope, person: { ids: line.ids, name: line.name, measure } }}
+                className="shrink-0 py-2 tabular font-medium text-body underline underline-offset-4">
+                <span className="sr-only">{line.name} · </span>{value(line.buckets[selected])}
+              </SpendingDetails>
+              : <span className="shrink-0 tabular font-medium text-body">{value(line.buckets[selected])}</span>}
           </li>)}
         </ul>
       </div>}
-      <p className="mt-2 text-[11px] text-muted">{hint ?? t("Tap or focus a point to see exact amounts. Future dates are left blank.")}</p>
+      {popover}
+      <p className="mt-2 text-[11px] text-muted">{hint ?? t(scope
+        ? "Tap the chart to see purchases and open a receipt."
+        : "Tap or focus a point to see exact amounts. Future dates are left blank.")}</p>
     </div>
   );
 }

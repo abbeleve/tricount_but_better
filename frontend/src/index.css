@@ -6,6 +6,19 @@
 /* Theme is class-driven so the toggle wins over the OS setting. */
 @custom-variant dark (&:where(.dark, .dark *));
 
+.budget-jar:not(:empty)::before {
+  content: "";
+  position: absolute;
+  inset: 79% 9% -1%;
+  background: radial-gradient(ellipse, #09172c55, transparent 71%);
+  opacity: calc(1 - 2 * var(--lift, 0));
+  transform: scale(calc(1 - var(--lift, 0)));
+}
+
+.budget-jar canvas {
+  position: relative;
+}
+
 /*
   COLOUR SYSTEM
   -------------

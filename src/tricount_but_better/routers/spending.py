@@ -3,13 +3,22 @@
 import uuid
 from collections import defaultdict
 from datetime import date
+from typing import Annotated, Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
+from sqlalchemy.sql.selectable import Subquery
 
 from ..deps import CurrentUser, DbSession, TeamDep
-from ..models import Expense, ExpenseShare, Team, TeamMember, User
-from ..schemas import DailySpendingOut, PeopleSpendingOut, PersonSpendingOut, SpendingOut
+from ..models import Category, Expense, ExpenseItem, ExpenseShare, ItemShare, Team, TeamMember, User
+from ..schemas import (
+    DailySpendingOut,
+    PeopleSpendingOut,
+    PersonSpendingOut,
+    SpendingCategoryOut,
+    SpendingExpenseOut,
+    SpendingOut,
+)
 
 router = APIRouter(prefix="/teams/{team_id}/spending", tags=["spending"])
 
@@ -43,6 +52,107 @@ def spending(team: TeamDep, user: CurrentUser, session: DbSession) -> SpendingOu
             for spent_at, total, count in rows
         ],
     )
+
+
+def _spending_lines(
+    team: TeamDep,
+    user: CurrentUser,
+    start: date,
+    end: date,
+    person: Annotated[list[uuid.UUID] | None, Query()] = None,
+    measure: Literal["paid", "share"] = "share",
+) -> Subquery:
+    """One row per line (or unsplit purchase) in [start, end).
+
+    A line inherits the receipt category unless it has its own. For selected
+    participants use the stored shares, including their exact rounding.
+    """
+    if not 0 < (end - start).days <= 366:
+        raise HTTPException(422, "choose a period of 1 to 366 days")
+    category = func.coalesce(ExpenseItem.category_id, Expense.category_id)
+    amount = func.coalesce(ExpenseItem.total, Expense.total)
+    if person and measure == "share":
+        amount = func.coalesce(ItemShare.amount, ExpenseShare.amount)
+    lines = (
+        select(
+            Expense.id.label("expense_id"),
+            category.label("category_id"),
+            amount.label("amount"),
+        )
+        .select_from(Expense)
+        .outerjoin(ExpenseItem, ExpenseItem.expense_id == Expense.id)
+        .where(
+            Expense.team_id.in_(_visible_team_ids(team.id, user.id)),
+            Expense.spent_at >= start,
+            Expense.spent_at < end,
+        )
+    )
+    if person and measure == "paid":
+        lines = lines.where(Expense.payer_id.in_(person))
+    elif person:
+        # Never join the whole receipt's shares onto its individual items.
+        lines = (
+            lines.outerjoin(ItemShare, ItemShare.item_id == ExpenseItem.id)
+            .outerjoin(
+                ExpenseShare,
+                (ExpenseItem.id.is_(None)) & (ExpenseShare.expense_id == Expense.id),
+            )
+            .where(func.coalesce(ItemShare.user_id, ExpenseShare.user_id).in_(person))
+        )
+    return lines.subquery()
+
+
+SpendingLines = Annotated[Subquery, Depends(_spending_lines)]
+
+
+@router.get("/categories")
+def spending_categories(
+    team: TeamDep, session: DbSession, lines: SpendingLines
+) -> list[SpendingCategoryOut]:
+    total = func.sum(lines.c.amount)
+    rows = session.execute(
+        select(lines.c.category_id, Category.name, Category.emoji, Category.team_id, total)
+        .select_from(lines)
+        .outerjoin(Category, Category.id == lines.c.category_id)
+        .group_by(lines.c.category_id, Category.name, Category.emoji, Category.team_id)
+        .order_by(total.desc(), Category.name)
+    )
+    return [
+        SpendingCategoryOut(
+            category_id=category_id,
+            name=name or "",
+            emoji=emoji or "",
+            personal=ledger is not None and ledger != team.id,
+            total=amount,
+        )
+        for category_id, name, emoji, ledger, amount in rows
+    ]
+
+
+@router.get("/expenses")
+def spending_expenses(
+    session: DbSession,
+    lines: SpendingLines,
+    category: uuid.UUID | Literal["none"] | None = None,
+) -> list[SpendingExpenseOut]:
+    """Return one link per receipt, with only the selected lines' amount."""
+    query = (
+        select(
+            Expense.id, Expense.team_id, Expense.title, Expense.spent_at, func.sum(lines.c.amount)
+        )
+        .select_from(Expense)
+        .join(lines, lines.c.expense_id == Expense.id)
+        .group_by(Expense.id, Expense.team_id, Expense.title, Expense.spent_at)
+        .order_by(Expense.spent_at.desc(), Expense.id)
+    )
+    if category is not None:
+        query = query.where(
+            lines.c.category_id.is_(None) if category == "none" else lines.c.category_id == category
+        )
+    return [
+        SpendingExpenseOut(id=eid, team_id=ledger, title=title, spent_at=day, total=amount)
+        for eid, ledger, title, day, amount in session.execute(query)
+    ]
 
 
 def _by_person(

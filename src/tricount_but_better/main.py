@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .config import get_settings
 from .routers import (
     auth,
+    awards,
     budget,
     categories,
     expenses,
@@ -62,6 +63,7 @@ def create_app() -> FastAPI:
         invites.router,
         categories.router,
         expenses.router,
+        awards.router,
         budget.router,
         spending.router,
         planned_expenses.router,

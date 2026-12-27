@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { SharedExpenseRow } from "./ExpenseReactions";
+import { useExpenseTaps } from "../hooks/useExpenseTaps";
 import { Card, Chip, EmptyState, ErrorState, Input, Money, ROW_PRESS, Skeleton, cx } from "./ui";
 import { useCategories, useExpenses, usePlans, useShops } from "../hooks/queries";
 import { useAuth } from "../hooks/useAuth";
@@ -95,6 +97,7 @@ export function ExpensesTab({ team }: { team: TeamDetail }) {
   const { user } = useAuth();
   const [search, setSearch] = useState("");
   const expenses = useExpenses(team.id, search);
+  const taps = useExpenseTaps(team.is_personal ? undefined : user?.id);
   const plans = usePlans(team.id);
   const categories = useCategories(team.id);
   const shops = useShops(team.id);
@@ -193,15 +196,10 @@ export function ExpensesTab({ team }: { team: TeamDetail }) {
                 const myShare = expense.shares.find((s) => s.user_id === user?.id)?.amount ?? 0;
                 const iPaid = expense.payer_id === user?.id;
                 const emoji = emojiOf(expense.category_id);
-                return (
-                  /* Two independent lines rather than two columns: the title
-                     only competes with the total for width, not with the
-                     longer "your share" line, so it truncates far later on a phone. */
-                  <Link
-                    key={expense.id}
-                    to={`/teams/${team.id}/expenses/${expense.id}`}
-                    className={cx("block select-none px-4 py-3.5 hover:bg-surface-2", ROW_PRESS)}
-                  >
+                const to = `/teams/${team.id}/expenses/${expense.id}`;
+                // Independent lines leave more room for the title on narrow phones.
+                const content = (
+                  <>
                     <div className="flex items-baseline justify-between gap-3">
                       <p className="min-w-0 truncate font-medium text-body">
                         {emoji && <span className="mr-1.5">{emoji}</span>}
@@ -235,7 +233,16 @@ export function ExpensesTab({ team }: { team: TeamDetail }) {
                         )}
                       </p>}
                     </div>
+                  </>
+                );
+                return team.is_personal ? (
+                  <Link key={expense.id} to={to} className={cx("block select-none px-4 py-3.5 hover:bg-surface-2", ROW_PRESS)}>
+                    {content}
                   </Link>
+                ) : (
+                  <SharedExpenseRow key={expense.id} to={to} expense={expense} taps={taps}>
+                    {content}
+                  </SharedExpenseRow>
                 );
               })}
             </Card>

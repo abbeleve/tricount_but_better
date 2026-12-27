@@ -10,7 +10,14 @@ from sqlalchemy import func, literal, select, union_all
 
 from ..deps import DbSession, TeamDep
 from ..models import BudgetIncome, Expense, ExpenseShare, Team, TeamMember
-from ..schemas import BudgetDay, BudgetIncomeIn, BudgetIncomeOut, BudgetOut, BudgetTotals
+from ..schemas import (
+    BudgetDay,
+    BudgetIncomeIn,
+    BudgetIncomeOut,
+    BudgetOut,
+    BudgetTotals,
+    DailySpendingOut,
+)
 
 router = APIRouter(prefix="/teams/{team_id}/budget", tags=["budget"])
 
@@ -42,8 +49,9 @@ def get_budget(month: date, team: PersonalLedger, session: DbSession) -> BudgetO
             BudgetIncome.received_at.label("day"),
             BudgetIncome.amount.label("income"),
             literal(0).label("spent"),
+            literal(0).label("expense_count"),
         ).where(BudgetIncome.team_id == team.id),
-        select(Expense.spent_at, literal(0), ExpenseShare.amount)
+        select(Expense.spent_at, literal(0), ExpenseShare.amount, literal(1))
         .join(ExpenseShare, ExpenseShare.expense_id == Expense.id)
         .where(
             ExpenseShare.user_id == team.personal_owner_id,
@@ -56,12 +64,17 @@ def get_budget(month: date, team: PersonalLedger, session: DbSession) -> BudgetO
     year_offset, month_offset = divmod(first_month_index, 12)
     history_start = date(year_offset + 1, month_offset + 1, 1)
     rows = session.execute(
-        sums.add_columns(flows.c.day)
+        sums.add_columns(flows.c.day, func.sum(flows.c.expense_count))
         .where(flows.c.day.between(history_start, last))
         .group_by(flows.c.day)
         .order_by(flows.c.day)
     )
-    history = [BudgetDay(date=day, income=income, spent=spent) for income, spent, day in rows]
+    history = []
+    spending = []
+    for income, spent, day, count in rows:
+        history.append(BudgetDay(date=day, income=income, spent=spent))
+        if day >= first and count:
+            spending.append(DailySpendingOut(date=day, total=spent, expense_count=count))
     selected = [day for day in history if day.date >= first]
     return BudgetOut(
         month=BudgetTotals(
@@ -70,6 +83,7 @@ def get_budget(month: date, team: PersonalLedger, session: DbSession) -> BudgetO
         overall=BudgetTotals(income=all_income or 0, spent=all_spent or 0),
         entries=[BudgetIncomeOut.model_validate(entry) for entry in entries],
         history=history,
+        spending=spending,
     )
 
 

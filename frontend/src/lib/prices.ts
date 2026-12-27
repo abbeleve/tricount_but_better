@@ -6,6 +6,13 @@
 
 import type { PriceAnswer, PriceChange, PriceDecision, Product, ShopPrice } from "./types";
 
+/** Whole packs, or kilograms down to a gram, without exceeding the budget. */
+export function buyingPower(total: number, price: number | null | undefined, weighed: boolean) {
+  if (!price || price <= 0 || !Number.isSafeInteger(price) || total <= 0 || !Number.isSafeInteger(total)) return null;
+  const scale = weighed ? 1000n : 1n;
+  return Number(BigInt(total) * scale / BigInt(price)) / Number(scale);
+}
+
 /** What one unit cost on a line, after any discount on it. Mirrors catalog.paid_per_unit. */
 export function paidPerUnit(total: number, quantity?: string | number | null): number {
   const q = Number(quantity ?? 1);

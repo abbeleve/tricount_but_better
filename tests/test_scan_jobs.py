@@ -9,11 +9,11 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import func, select
-from test_receipts import SAMPLE, FakeParser, _data_url, _jpeg
+from test_receipts import SAMPLE, FakeParser, _data_url, _jpeg, _scan
 
 from tricount_but_better import scan_jobs
 from tricount_but_better.config import get_settings
-from tricount_but_better.models import Receipt, ReceiptImage
+from tricount_but_better.models import Receipt, ReceiptImage, ReceiptScanCount
 from tricount_but_better.routers import price_scans
 from tricount_but_better.routers import receipts as receipts_router
 from tricount_but_better.vlm.base import ParseResult, PriceListResult, VlmError
@@ -93,9 +93,31 @@ def test_a_receipt_is_read_in_the_background_and_picked_up_once(
     assert client.delete(f"/api/scans/{job['id']}", headers=alice.headers).status_code == 204
     assert client.get(f"/api/scans/{job['id']}", headers=alice.headers).status_code == 404
     assert client.get("/api/scans", headers=alice.headers).json() == []
-    # Still nothing about the scan is stored.
+    # Neither the receipt nor its images are stored.
     assert session.scalar(select(func.count()).select_from(Receipt)) == 0
     assert session.scalar(select(func.count()).select_from(ReceiptImage)) == 0
+
+
+def test_paparazzi_counts_successful_shared_scans_once_without_storing_content(
+    client, team, alice, bob, session, monkeypatch, _parser
+) -> None:
+    monkeypatch.setattr(receipts_router, "local_day", lambda _: date(2024, 2, 29))
+    base = f"/api/teams/{team}"
+    private = client.post(f"{base}/personal", headers=bob.headers).json()["id"]
+    assert _scan(client, private, bob, _jpeg()).status_code == 200
+    assert _scan(client, team, alice, _jpeg(), _jpeg()).status_code == 200
+    started = _start(client, team, alice).json()
+    assert _wait(client, alice, started["id"])["status"] == "done"
+    assert _wait(client, alice, started["id"])["status"] == "done"
+    _parser.error = VlmError("unreadable")
+    assert _scan(client, team, alice, _jpeg()).status_code == 502
+
+    counts = session.execute(select(ReceiptScanCount.month, ReceiptScanCount.count)).all()
+    assert counts == [(date(2024, 2, 1), 2)]
+    assert session.scalar(select(func.count()).select_from(Receipt)) == 0
+    assert session.scalar(select(func.count()).select_from(ReceiptImage)) == 0
+    awards = client.get(f"{base}/awards?month=2024-02", headers=bob.headers).json()
+    assert awards["awards"] == [{"kind": "paparazzi", "value": 2, "user_ids": [alice.id]}]
 
 
 def test_a_failed_read_says_why(client, team, alice, _parser) -> None:

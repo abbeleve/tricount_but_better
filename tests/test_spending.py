@@ -117,6 +117,76 @@ def test_spending_is_not_truncated_by_expense_pagination(client, team, alice, se
     assert _spending(client, team, alice)["days"] == [
         {"date": "2026-09-01", "total": 1435, "expense_count": 205}
     ]
+    details = _details(client, team, alice, "expenses", start="2026-09-01", end="2026-09-02")
+    assert len(details) == 205
+
+
+def _details(client, team, actor, kind, **filters):
+    response = client.get(
+        f"/api/teams/{team}/spending/{kind}",
+        headers=actor.headers,
+        params={"start": "2026-10-01", "end": "2026-10-02"} | filters,
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_spending_details_use_item_categories_and_stored_shares(client, team, alice, bob):
+    categories = client.get(f"/api/teams/{team}/categories", headers=alice.headers).json()
+    food, home = (category["id"] for category in categories[:2])
+    receipt = _add(
+        client,
+        team,
+        alice,
+        category_id=food,
+        split_mode="items",
+        total=None,
+        shares=[],
+        items=[
+            {"name": "A", "total": 201, "shares": [{"user_id": alice.id}, {"user_id": bob.id}]},
+            {"name": "B", "total": 99, "category_id": home, "shares": [{"user_id": bob.id}]},
+        ],
+    )
+    refund = _add(client, team, bob, total=-30)
+    _add(client, team, bob, total=1000, spent_at="2026-10-02")
+    shares = {s["user_id"]: s["amount"] for s in receipt["items"][0]["shares"]}
+
+    def totals(**filters):
+        rows = _details(client, team, bob, "categories", **filters)
+        return {row["category_id"]: row["total"] for row in rows}
+
+    assert totals() == {food: 201, home: 99, None: -30}
+    assert totals(person=alice.id, measure="paid") == {food: 201, home: 99}
+    assert totals(person=bob.id, measure="paid") == {None: -30}
+    assert totals(person=alice.id) == {food: shares[alice.id]}
+    assert totals(person=bob.id) == {food: shares[bob.id], home: 99, None: -30}
+    assert totals(person=[alice.id, bob.id]) == totals()
+    rows = _details(client, team, bob, "expenses", person=bob.id)
+    assert {row["id"]: row["total"] for row in rows} == {
+        receipt["id"]: shares[bob.id] + 99,
+        refund["id"]: -30,
+    }
+    assert _details(client, team, bob, "expenses", category="none")[0]["id"] == refund["id"]
+    assert _details(client, team, bob, "expenses", category=home)[0]["total"] == 99
+    assert not _details(client, team, alice, "expenses", category=home, person=alice.id)
+
+
+def test_spending_details_keep_private_links_and_categories_private(client, team, alice, bob):
+    ledger = _personal(client, team, alice)
+    path = f"/api/teams/{ledger}"
+    category = client.post(
+        f"{path}/categories", json={"name": "Private test"}, headers=alice.headers
+    ).json()
+    purchase = _add(client, ledger, alice, category_id=category["id"])
+    row = _details(client, team, alice, "expenses")[0]
+    assert row["team_id"] == ledger and row["id"] == purchase["id"]
+    group = _details(client, team, alice, "categories")[0]
+    assert group["personal"] and group["name"] == "Private test"
+    for kind in ("categories", "expenses"):
+        assert not _details(client, team, bob, kind, person=alice.id)
+        params = {"start": "2026-10-01", "end": "2026-10-02"}
+        response = client.get(f"{path}/spending/{kind}", params=params, headers=bob.headers)
+        assert response.status_code == 404
 
 
 def test_spending_updates_after_edit_and_delete(client, team, alice):

@@ -9,6 +9,7 @@ import {
   shiftPeriod, sumSpending, type SpendingPeriod,
 } from "../lib/spending";
 import { PeopleSpending } from "./PeopleSpending";
+import { SpendingCategories } from "./SpendingDetails";
 import { PeriodPicker } from "./Segmented";
 import type { TeamDetail } from "../lib/types";
 import { SpendingChange, SpendingComparisonChart, SpendingHistoryChart } from "./SpendingCharts";
@@ -29,6 +30,7 @@ export function SpendingTab({ team }: { team: TeamDetail }) {
   const comparisonRef = useRef<HTMLDivElement>(null);
   const days = spending.data?.days ?? [];
   const currency = spending.data?.currency ?? team.currency;
+  const scope = { teamId: team.id, currency };
   const recorded = days.filter((day) => day.date <= today);
   const earliest = recorded[0]?.date ?? today;
   const start = periodStart(anchor, period);
@@ -105,7 +107,9 @@ export function SpendingTab({ team }: { team: TeamDetail }) {
           <SpendingChange current={current.total} previous={previous.total} />
           <span className="text-[12px] text-muted">{t(current.expenseCount === 1 ? "{count} expense" : "{count} expenses", { count: current.expenseCount })}{isCurrent && ` · ${t("Through {date}", { date: spendingDate(today, language) })}`}</span>
         </div>
-        <SpendingComparisonChart key={`${period}-${start}`} current={currentBuckets} previous={previousBuckets} currency={currency} period={period} />
+        <SpendingComparisonChart key={`${period}-${start}`} current={currentBuckets} previous={previousBuckets}
+          currency={currency} scope={scope} period={period} />
+        <SpendingCategories scope={scope} start={start} end={end} label={periodLabel(start, end, period, language)} />
         <details className="mt-5 border-t border-line pt-3">
           <summary className="cursor-pointer text-[12px] font-medium text-muted hover:text-body">{t("View exact amounts")}</summary>
           <div className="mt-3 overflow-x-auto">

@@ -6,13 +6,14 @@ import { useI18n } from "../lib/i18n";
 import { exponentFor, formatMoney, previewEqualSplit } from "../lib/money";
 import {
   SPENDING_MEASURES, periodBuckets, periodStart, personSeries, shiftPeriod, sumSpending,
-  type SpendingMeasure, type SpendingPeriod,
+  type SpendingMeasure, type SpendingPeriod, type SpendingSeries,
 } from "../lib/spending";
 import { periodLabel, spendingDate } from "../lib/spending-format";
 import type { TeamDetail } from "../lib/types";
 import { PeriodPicker, Segmented } from "./Segmented";
 import { TimeSeriesChart, SpendingChange, SpendingComparisonChart } from "./SpendingCharts";
-import { Button, Card, ErrorState, Money, Skeleton, cx } from "./ui";
+import { SpendingCategories } from "./SpendingDetails";
+import { Button, Card, ErrorState, Money, Select, Skeleton, cx } from "./ui";
 
 const MEASURES = { paid: "Who paid", share: "Who it was for" };
 const EXPLAINED = {
@@ -55,16 +56,27 @@ export function PeopleSpending({ team }: { team: TeamDetail }) {
   const canGoBack = start > periodStart(earliest, period);
   const canGoForward = start < periodStart(today, period);
 
-  const lines = personSeries(people, measure).map((series, i) => ({
+  const makeLine = (series: SpendingSeries, i: number) => ({
     id: series.id,
+    ids: series.ids,
     name: series.id === "others" ? t("Everyone else") : series.name,
     color: colorFor(series.id, i),
     days: series.days,
     buckets: periodBuckets(series.days, period, anchor, today),
     ...sumSpending(series.days, start, end, today),
     previous: sumSpending(series.days, previousStart, start, today).total,
-  }));
-  const chosen = lines.find((line) => line.id === person) ?? null;
+  });
+  const lines = personSeries(people, measure).map(makeLine);
+  // The chart combines people beyond its palette, but each remains selectable.
+  const others = lines.find((line) => line.id === "others");
+  const individual = others && people.find((p) => p.user_id === person && others.ids.includes(person));
+  const chosen = individual
+    ? makeLine(personSeries([individual], measure)[0], lines.length - 1)
+    : lines.find((line) => line.id === person) ?? null;
+  const scope = {
+    teamId: team.id, currency,
+    person: chosen ? { ids: chosen.ids, name: chosen.name, measure } : undefined,
+  };
   const members = new Map(people.map((person) => [person.user_id, person.is_member]));
 
   const rows = [...lines].sort((a, b) => b.total - a.total);
@@ -92,13 +104,18 @@ export function PeopleSpending({ team }: { team: TeamDetail }) {
     <div className="mb-5 flex flex-wrap items-center gap-2">
       <Segmented value={measure} onChange={setMeasure} label={t("What to count")}
         options={SPENDING_MEASURES.map((value) => ({ value, label: t(MEASURES[value]) }))} />
-      <Segmented value={chosen?.id ?? EVERYONE} onChange={setPerson} label={t("Whose spending")}
+      {others ? <Select aria-label={t("Whose spending")} value={chosen?.id ?? EVERYONE}
+        onChange={(event) => setPerson(event.target.value)}>
+        <option value={EVERYONE}>{t("Everyone")}</option>
+        {people.map((p) => <option key={p.user_id} value={p.user_id}>{p.display_name}</option>)}
+        <option value={others.id}>{others.name}</option>
+      </Select> : <Segmented value={chosen?.id ?? EVERYONE} onChange={setPerson} label={t("Whose spending")}
         options={[{ value: EVERYONE, label: t("Everyone") }, ...lines.map((line) => ({
           value: line.id,
           label: <span className="inline-flex items-center gap-2">
             <span className="size-2 shrink-0 rounded-full" style={{ background: line.color }} />{line.name}
           </span>,
-        }))]} />
+        }))]} />}
     </div>
     <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
       <div className="min-w-0">
@@ -122,10 +139,12 @@ export function PeopleSpending({ team }: { team: TeamDetail }) {
 
     {chosen
       ? <SpendingComparisonChart key={`${chosen.id}-${measure}-${period}-${start}`} current={chosen.buckets}
-        previous={periodBuckets(chosen.days, period, previousStart, today)} currency={currency} period={period}
+        previous={periodBuckets(chosen.days, period, previousStart, today)} currency={currency} scope={scope} period={period}
         color={chosen.color} label={t("Spending by person")} />
-      : <TimeSeriesChart key={`${measure}-${period}-${start}`} lines={lines} period={period} currency={currency}
+      : <TimeSeriesChart key={`${measure}-${period}-${start}`} lines={lines} period={period} currency={currency} scope={scope} measure={measure}
         label={t("Spending by person")} onPick={setPerson} />}
+
+    <SpendingCategories scope={scope} start={start} end={end} label={periodLabel(start, end, period, language)} />
 
     <div className="mt-5 border-t border-line pt-4">
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">

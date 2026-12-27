@@ -39,16 +39,46 @@ Photograph the receipt, and a vision model reads it into editable line items.
   size, so small print stays legible. Zoom in to place the lines (buttons,
   pinch or double tap on a phone, Ctrl/⌘ + scroll on a computer).
 - **Spending analytics** — the Spending section in each team shows this week/month/year against the full previous period, a comparison chart, and history grouped by week, month, or year. **By person** works like the comparison chart — a week by day, a month by day or a year by month, with the same navigation — and counts either what was spent on each member, whoever paid (**Who it was for**, the default), or what they paid themselves (**Who paid**). **Everyone** draws a line per member; choosing one person shows their period against their previous one. Below, everyone's amount and part of the team total for the period; tap a name to show only that person. Weeks start on Monday; totals use purchase dates and include refunds, excluding plans and paybacks.
+  Tap the chart to see purchases next to the selected point. Both dates appear
+  when comparing periods. Tap another point to switch dates or press Escape to close.
+  In **Everyone**, select a person's amount to see their purchases for the day.
+  **By category** follows the selected period and person. Select a category to
+  see the receipts behind the total. Each item uses its own category when set
+  and falls back to the receipt category. **What could that buy?** converts a
+  total or a single category to whole packs or kilograms using the lowest
+  current group price. Shuffle the product or try a custom price without saving it.
+- **Reactions** — tap the smiley or reaction badge on the right of any shared
+  purchase, including your own. Choose 💀, 🤨, 🔥 or 🗿 in the floating picker.
+  Double-tap or double-click the purchase to toggle your favorite (🔥 by
+  default). Use **Double tap** in the picker to change that shortcut for this
+  account on this device. Each person gets one reaction per expense.
+  A deleted expense goes through a little paper shredder once
+  the server confirms the deletion.
+- **Monthly awards** — open **People** to see the winners for a month. Tap an
+  avatar for that member's collection. Everyone tied for first earns a badge.
+  The third, sixth and twelfth wins in a category unlock higher rarity levels.
+  Only group activity counts. Purchases are credited to the payer. Paparazzi
+  counts successful group receipt scans starting when the feature is deployed.
+  The counter stores only the membership, month and count.
 - **Planned purchases** — keep a shopping list with optional prices. Finish the
   purchase through the expense form; plans do not affect balances.
-- **Budget** — add dated income and see income minus expenses for any calendar
-  month and for all time. **My budget** is private to you within this team: it
+- **Budget** — the jar shows the all-time balance. Its label gives the exact
+  amount and the coins show the share of income left after expenses. Tap the
+  jar to make it hop, shuffle the coins and occasionally uncover a diamond.
+  Ten taps in three seconds send the lid and coins flying. Motion is on by
+  default on supported phones. Tilt to roll the coins or shake the phone to
+  shuffle them with a short clink and light vibration where supported. Tap
+  the phone icon if the browser needs permission, or to turn motion off on
+  this device. When you revisit a budget, the jar animates changes since the
+  last confirmed balance in the session.
+  Choosing a month changes the chart and income list. **My budget** is private to you. It
   deducts your personal purchases and your share of shared expenses, regardless
   of who paid. Compare income and expenses across the six months ending with
   the selected month, or inspect the running balance for each day of that month.
   Legacy team income is retained but neither shown nor included in personal budgets.
   Refunds reduce spending; plans and paybacks are excluded. Recording income
-  does not change anyone's debts.
+  does not change anyone's debts. The daily bars compare income and expenses
+  for the selected month. Select a day to see both exact amounts.
 - **Shops and prices** — say where an expense was bought, and every line's
   price is remembered for that shop. A scanned receipt is matched to one of the
   team's shops by the name it prints (or the model recognises it); an unknown

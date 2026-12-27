@@ -78,6 +78,7 @@ export interface Budget {
   overall: BudgetTotals;
   entries: BudgetIncome[];
   history: BudgetDay[];
+  spending: DailySpending[];
 }
 
 export interface Share {
@@ -99,6 +100,13 @@ export interface ExpenseItem {
   regular_unit_price: number | null;
 }
 
+export type ReactionEmoji = "💀" | "🤨" | "🔥" | "🗿";
+
+export interface ReactionSummary {
+  counts: Partial<Record<ReactionEmoji, number>>;
+  mine: ReactionEmoji | null;
+}
+
 export interface Expense {
   id: string;
   team_id: string;
@@ -116,6 +124,7 @@ export interface Expense {
   created_at: string;
   shares: Share[];
   items: ExpenseItem[];
+  reactions: ReactionSummary;
   /** Only on a save: receipt prices that differ from a shop's saved price. */
   price_changes: PriceChange[];
 }
@@ -191,6 +200,12 @@ export interface CategoryTotal {
   emoji: string;
   total: number;
 }
+
+export interface SpendingCategory extends CategoryTotal {
+  personal: boolean;
+}
+
+export type SpendingExpense = Pick<Expense, "id" | "team_id" | "title" | "spent_at" | "total">;
 
 export interface Settlement {
   id: string;
