@@ -93,6 +93,13 @@ export interface ExpenseItem {
   regular_unit_price: number | null;
 }
 
+export type ReactionEmoji = "💀" | "🤨" | "🔥" | "🗿";
+
+export interface ReactionSummary {
+  counts: Partial<Record<ReactionEmoji, number>>;
+  mine: ReactionEmoji | null;
+}
+
 export interface Expense {
   id: string;
   team_id: string;
@@ -110,6 +117,7 @@ export interface Expense {
   created_at: string;
   shares: Share[];
   items: ExpenseItem[];
+  reactions: ReactionSummary;
   /** Only on a save: receipt prices that differ from a shop's saved price. */
   price_changes: PriceChange[];
 }

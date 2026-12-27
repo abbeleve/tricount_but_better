@@ -40,7 +40,8 @@ import { useScanFlow } from "../hooks/useScanFlow";
 import { ApiError, api } from "../lib/api";
 import { todayLocal } from "../lib/dates";
 import { draftKey, readDraft, removeDraft, writeDraft, type DraftSlot } from "../lib/drafts";
-import { previewEqualSplit, toMajorString, toMinor } from "../lib/money";
+import { formatMoney, previewEqualSplit, toMajorString, toMinor } from "../lib/money";
+import { shredReceipt } from "../lib/shredder";
 import { expensesPath } from "../lib/personal";
 import { useI18n } from "../lib/i18n";
 import { basketElsewhere, initialAnswers, paidPerUnit, receiptVsUsual } from "../lib/prices";
@@ -820,13 +821,18 @@ export default function ExpenseForm() {
             loading={remove.isPending}
             onClick={() => {
               if (window.confirm(t(personal ? "Delete this personal expense?" : "Delete this expense? Balances will be recalculated."))) {
-                remove.mutate(expenseId!, { onSuccess: cancel });
+                const receipt = existing.data;
+                remove.mutate(expenseId!, { onSuccess: () => {
+                  cancel();
+                  if (receipt) shredReceipt(receipt.title, formatMoney(receipt.total, currency));
+                } });
               }
             }}
           >
             {t("Delete expense")}
           </Button>
         )}
+        {remove.isError && <FormError message={t("Could not delete the expense. Please try again.")} />}
       </form>
     </AppShell>
   );

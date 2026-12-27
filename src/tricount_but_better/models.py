@@ -397,6 +397,7 @@ class Expense(Base):
     shares: Mapped[list[ExpenseShare]] = relationship(
         back_populates="expense", cascade="all, delete-orphan"
     )
+    reactions: Mapped[list[ExpenseReaction]] = relationship(viewonly=True)
 
 
 class ExpenseItem(Base):
@@ -542,6 +543,18 @@ class PushSubscription(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class ReceiptScanCount(Base):
+    """Only successful shared scan counts. No photos, OCR data or individual events."""
+
+    __tablename__ = "receipt_scan_counts"
+
+    membership_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("team_members.id", ondelete="CASCADE"), primary_key=True
+    )
+    month: Mapped[date] = mapped_column(Date, primary_key=True)
+    count: Mapped[int] = mapped_column(Integer)
+
+
 class Receipt(Base):
     __tablename__ = "receipts"
 
@@ -573,3 +586,20 @@ class ReceiptImage(Base):
     size_bytes: Mapped[int] = mapped_column(Integer)
 
     receipt: Mapped[Receipt] = relationship(back_populates="images")
+
+
+class ExpenseReaction(Base):
+    """One reaction per member and purchase, removed when either goes away."""
+
+    __tablename__ = "expense_reactions"
+    __table_args__ = (
+        CheckConstraint("emoji IN ('💀', '🤨', '🔥', '🗿')", name="ck_expense_reaction_emoji"),
+    )
+
+    expense_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("expenses.id", ondelete="CASCADE"), primary_key=True
+    )
+    member_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("team_members.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    emoji: Mapped[str] = mapped_column(String(8))

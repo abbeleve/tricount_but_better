@@ -9,6 +9,28 @@ export interface Coin {
   rx: number; ry: number; rz: number;
 }
 
+export interface JarEffects {
+  open: boolean;
+  diamond: Coin | null;
+}
+
+/** Project gravity onto the screen's horizontal axis, including landscape. */
+export function gravity(beta: number, gamma: number, angle: number) {
+  const deg = Math.PI / 180;
+  const x = Math.sin(gamma * deg) * Math.cos(beta * deg);
+  const y = Math.sin(beta * deg);
+  const g = x * Math.cos(angle * deg) + y * Math.sin(angle * deg);
+  return Math.sign(g) * Math.min(1, Math.max(0, Math.abs(g) - .035) * 2.4);
+}
+
+export function rapidTap(taps: number[], now: number) {
+  while (taps.length && taps[0] < now - 3000) taps.shift();
+  taps.push(now);
+  if (taps.length < 10) return false;
+  taps.length = 0;
+  return true;
+}
+
 const FLOOR = .12, LID = 1.69, WALL = .94;
 const HALF = COIN_HEIGHT / 2;
 const TRAVEL = WALL - Math.hypot(COIN_RADIUS, HALF);
@@ -26,6 +48,46 @@ function normal({ rx, ry, rz }: Coin) {
 
 function halfHeight(ny: number) {
   return COIN_RADIUS * Math.sqrt(Math.max(0, 1 - ny * ny)) + HALF * Math.abs(ny);
+}
+
+/** Compress the pile towards the lower wall. Base coins roll along the floor,
+ * upper layers slide further and bank up on the downhill side. */
+export function rollCoins(coins: Coin[], slope: number): Coin[] {
+  if (!slope) return coins;
+  const packed = coins.length / CAPACITY;
+  return coins.map((c) => {
+    const side = Math.sqrt(Math.max(0, TRAVEL ** 2 - c.z ** 2));
+    const a = Math.abs(slope) * (.73 - .55 * packed) * (.84 + .12 * c.y);
+    const x = c.x + (Math.sign(slope) * side - c.x) * a;
+    const turn = (c.x - x) / COIN_RADIUS;
+    const moved = { ...c, x, rz: c.rz + .34 * turn, ry: c.ry + turn * .65 };
+    const half = halfHeight(normal(moved).y);
+    const y = c.y + slope * x * .26 * (c.y - FLOOR);
+    moved.y = Math.max(FLOOR + half, Math.min(LID - half, y));
+    return moved;
+  });
+}
+
+/** In a shallow pile the label hides the top. Nestle the gem in a gap
+ * along the front of the glass instead, without changing the amount. */
+export function jewel(coins: Coin[]): Coin | null {
+  if (!coins.length) return null;
+  const rank = (c: Coin) => c.y + .52 * c.z;
+  const c = coins.reduce((a, b) => rank(a) >= rank(b) ? a : b);
+  const y = Math.min(1.56, c.y + .165);
+  if (y < 1.07) {
+    let best = -1, x = 0, z = 0;
+    for (let i = -6; i <= 6; i++) {
+      const a = i * .105;
+      const dx = .77 * Math.sin(a), dz = .77 * Math.cos(a);
+      const gap = Math.min(...coins.map((p) => Math.hypot(p.x - dx, p.z - dz, p.y - .24)));
+      const score = Math.min(.37, gap) - Math.abs(dx - c.x) * .1;
+      if (score > best) { best = score; x = dx; z = dz; }
+    }
+    return { x, y: .24, z, rx: .46, ry: c.ry, rz: -.13 };
+  }
+  const z = Math.min(Math.sqrt(.77 ** 2 - c.x ** 2), c.z + .08);
+  return { ...c, y, z, rx: .36, ry: c.ry, rz: c.rz * .38 };
 }
 
 /**

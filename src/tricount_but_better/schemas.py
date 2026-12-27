@@ -337,6 +337,18 @@ class ExpenseItemOut(BaseModel):
     regular_unit_price: int | None = None
 
 
+class ReactionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # A null explicitly clears the caller's choice. Retrying a PUT is safe.
+    emoji: Literal["💀", "🤨", "🔥", "🗿"] | None
+
+
+class ReactionsOut(BaseModel):
+    counts: dict[str, int] = Field(default_factory=dict)
+    mine: str | None = None
+
+
 class ExpenseOut(BaseModel):
     id: uuid.UUID
     team_id: uuid.UUID
@@ -354,6 +366,7 @@ class ExpenseOut(BaseModel):
     created_at: datetime
     shares: list[ShareOut]
     items: list[ExpenseItemOut]
+    reactions: ReactionsOut = Field(default_factory=ReactionsOut)
     # Only on a create or update: receipt prices that differ from what the shop's
     # price was saved as, for the person who saved it to accept or dismiss.
     price_changes: list[PriceChangeOut] = Field(default_factory=list)

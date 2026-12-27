@@ -6,7 +6,7 @@ import uuid
 from decimal import Decimal
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import selectinload
 
 from ..catalog import (
@@ -21,6 +21,7 @@ from ..models import (
     Category,
     Expense,
     ExpenseItem,
+    ExpenseReaction,
     ExpenseSource,
     Product,
     Receipt,
@@ -37,6 +38,8 @@ from ..schemas import (
     ExpenseOut,
     ExpenseUpdate,
     PriceChangeOut,
+    ReactionIn,
+    ReactionsOut,
     ShareIn,
     ShareOut,
 )
@@ -52,7 +55,21 @@ def _member_ids(session: DbSession, team_id: uuid.UUID) -> set[uuid.UUID]:
     )
 
 
-def _serialise(expense: Expense, changes: list[PriceChangeOut] | None = None) -> ExpenseOut:
+def _reactions(expense: Expense, member_id: uuid.UUID) -> ReactionsOut:
+    summary = ReactionsOut()
+    for reaction in expense.reactions:
+        summary.counts[reaction.emoji] = summary.counts.get(reaction.emoji, 0) + 1
+        if reaction.member_id == member_id:
+            summary.mine = reaction.emoji
+    return summary
+
+
+def _serialise(
+    expense: Expense,
+    changes: list[PriceChangeOut] | None = None,
+    *,
+    member_id: uuid.UUID | None = None,
+) -> ExpenseOut:
     return ExpenseOut(
         id=expense.id,
         team_id=expense.team_id,
@@ -68,6 +85,7 @@ def _serialise(expense: Expense, changes: list[PriceChangeOut] | None = None) ->
         source=expense.source,
         receipt_id=expense.receipt_id,
         created_at=expense.created_at,
+        reactions=_reactions(expense, member_id) if member_id else ReactionsOut(),
         shares=[
             ShareOut(user_id=s.user_id, amount=s.amount, weight=s.weight) for s in expense.shares
         ],
@@ -269,12 +287,18 @@ def list_expenses(
     expenses = session.scalars(
         select(Expense)
         .where(*filters)
-        .options(selectinload(Expense.shares), selectinload(Expense.items))
+        .options(
+            selectinload(Expense.shares),
+            selectinload(Expense.items),
+            selectinload(Expense.reactions),
+        )
         .order_by(Expense.spent_at.desc(), Expense.created_at.desc())
         .limit(limit)
         .offset(offset)
     ).all()
-    return ExpenseListOut(items=[_serialise(e) for e in expenses], total_count=total_count)
+    return ExpenseListOut(
+        items=[_serialise(e, member_id=membership.id) for e in expenses], total_count=total_count
+    )
 
 
 @router.post("", response_model=ExpenseOut, status_code=status.HTTP_201_CREATED)
@@ -310,16 +334,54 @@ def create_expense(
     return _serialise(expense, changes)
 
 
-def _get(session: DbSession, team_id: uuid.UUID, expense_id: uuid.UUID) -> Expense:
-    expense = session.get(Expense, expense_id)
-    if expense is None or expense.team_id != team_id:
+def _get(
+    session: DbSession, team_id: uuid.UUID, expense_id: uuid.UUID, *, lock: bool = False
+) -> Expense:
+    query = select(Expense).where(Expense.id == expense_id, Expense.team_id == team_id)
+    expense = session.scalar(query.with_for_update() if lock else query)
+    if expense is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "expense not found")
     return expense
 
 
 @router.get("/{expense_id}", response_model=ExpenseOut)
 def get_expense(expense_id: uuid.UUID, membership: Membership, session: DbSession) -> ExpenseOut:
-    return _serialise(_get(session, membership.team_id, expense_id))
+    return _serialise(_get(session, membership.team_id, expense_id), member_id=membership.id)
+
+
+@router.put("/{expense_id}/reaction", response_model=ReactionsOut)
+def set_reaction(
+    expense_id: uuid.UUID,
+    payload: ReactionIn,
+    membership: Membership,
+    session: DbSession,
+) -> ReactionsOut:
+    if membership.team.personal_owner_id is not None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "shared expense not found")
+    expense = _get(session, membership.team_id, expense_id, lock=True)
+    if expense.payer_id == membership.user_id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "cannot react to your own purchase")
+
+    # Replace atomically, using the same operation for adding, changing and removing.
+    session.execute(
+        delete(ExpenseReaction).where(
+            ExpenseReaction.expense_id == expense.id, ExpenseReaction.member_id == membership.id
+        )
+    )
+    if payload.emoji is not None:
+        # SQLite takes its write lock on DELETE and ignores SELECT FOR UPDATE.
+        # The payer could have changed since the first read.
+        if session.get_bind().dialect.name == "sqlite":
+            payer = session.scalar(select(Expense.payer_id).where(Expense.id == expense.id))
+            if payer is None:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "expense not found")
+            if payer == membership.user_id:
+                raise HTTPException(status.HTTP_403_FORBIDDEN, "cannot react to your own purchase")
+        session.add(
+            ExpenseReaction(expense_id=expense.id, member_id=membership.id, emoji=payload.emoji)
+        )
+    session.commit()
+    return _reactions(expense, membership.id)
 
 
 @router.put("/{expense_id}", response_model=ExpenseOut)
@@ -330,7 +392,8 @@ def update_expense(
     team: TeamDep,
     session: DbSession,
 ) -> ExpenseOut:
-    expense = _get(session, team.id, expense_id)
+    expense = _get(session, team.id, expense_id, lock=True)
+    previous_payer = expense.payer_id
 
     # Drop the old rows and flush the DELETEs before the new ones are inserted.
     # Without this the unit of work emits the INSERTs first and collides with
@@ -340,10 +403,20 @@ def update_expense(
     session.flush()
 
     _apply(session, expense, payload, _member_ids(session, team.id), team.id)
+    if expense.payer_id != previous_payer:
+        # A corrected payer must not retain a reaction to their own purchase.
+        payer = select(TeamMember.id).where(
+            TeamMember.team_id == team.id, TeamMember.user_id == expense.payer_id
+        )
+        session.execute(
+            delete(ExpenseReaction).where(
+                ExpenseReaction.expense_id == expense.id, ExpenseReaction.member_id.in_(payer)
+            )
+        )
     session.flush()
     changes = track_prices(session, expense, payload)
     session.commit()
-    return _serialise(expense, changes)
+    return _serialise(expense, changes, member_id=membership.id)
 
 
 @router.delete("/{expense_id}", status_code=status.HTTP_204_NO_CONTENT)

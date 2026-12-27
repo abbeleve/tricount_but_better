@@ -1,9 +1,11 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Avatar, Button, Card, Chip, FormError, Money, Skeleton } from "./ui";
+import { AwardAvatar, TeamAwards } from "./TeamAwards";
+import { Button, Card, Chip, FormError, Money, Skeleton } from "./ui";
 import { keys, useBalances, useInvites } from "../hooks/queries";
 import { useAuth } from "../hooks/useAuth";
+import { useTeamAwards } from "../hooks/useTeamAwards";
 import { ApiError, api } from "../lib/api";
 import { personWord, useI18n } from "../lib/i18n";
 import type { Invite, TeamDetail } from "../lib/types";
@@ -92,6 +94,7 @@ export function PeopleTab({ team }: { team: TeamDetail }) {
   const navigate = useNavigate();
   const invites = useInvites(team.id);
   const balances = useBalances(team.id);
+  const awards = useTeamAwards(team.id);
   const isOwner = team.my_role === "owner";
 
   const createInvite = useMutation({
@@ -120,7 +123,7 @@ export function PeopleTab({ team }: { team: TeamDetail }) {
         <ul className="flex flex-col divide-y divide-line">
           {team.members.map((member) => (
             <li key={member.user_id} className="flex items-center gap-3 py-3 first:pt-0">
-              <Avatar name={member.display_name} />
+              <AwardAvatar member={member} board={awards} />
               <div className="min-w-0 flex-1">
                 <p className="flex items-center gap-2 truncate text-sm font-medium text-body">
                   {member.display_name}
@@ -138,6 +141,8 @@ export function PeopleTab({ team }: { team: TeamDetail }) {
           ))}
         </ul>
       </Card>
+
+      <TeamAwards team={team} board={awards} userId={user?.id} />
 
       <Card className="p-4 sm:p-5">
         <div className="mb-1 flex items-baseline justify-between gap-3">

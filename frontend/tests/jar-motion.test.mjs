@@ -5,7 +5,7 @@ import ts from "typescript";
 
 const source = await readFile(new URL("../src/lib/jar-motion.ts", import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
-const { pile, shuffleCoins, CAPACITY, COIN_RADIUS, COIN_HEIGHT } =
+const { pile, shuffleCoins, rollCoins, rapidTap, gravity, jewel, CAPACITY, COIN_RADIUS, COIN_HEIGHT } =
   await import(`data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
 
 function halfHeight({ rx, ry, rz }) {
@@ -21,6 +21,35 @@ function checkInside(coins) {
     assert.ok(coin.y + halfHeight(coin) <= 1.690001);
   }
 }
+
+test("Tilt moves coins downhill without changing the resting pile in portrait or landscape", () => {
+  const start = pile(CAPACITY, 3);
+  assert.equal(gravity(0, 1, 0), 0);
+  assert.equal(gravity(0, 30, 0), 1);
+  assert.equal(gravity(30, 0, 270), -1);
+  assert.equal(rollCoins(start, 0), start);
+  for (const tilt of [-1, -.4, .4, 1]) {
+    const tilted = rollCoins(start, tilt);
+    checkInside(tilted);
+    assert.ok(tilted.every((c, i) => (c.x - start[i].x) * tilt >= 0));
+    assert.deepEqual(start, pile(CAPACITY, 3));
+  }
+  assert.equal(jewel([]), null);
+  assert.ok(jewel(start).y <= 1.59);
+  for (const n of [1, 15, 30, 50, 80]) {
+    const stone = jewel(start.slice(0, n));
+    assert.ok(stone.y < .3 || stone.y > 1, "The label must not hide a discovered diamond");
+    assert.ok(Math.hypot(stone.x, stone.z) <= .771);
+  }
+});
+
+test("A storm needs ten taps in a rolling three-second window and resets after firing", () => {
+  const taps = [];
+  for (let i = 0; i < 9; i++) assert.equal(rapidTap(taps, i * 100), false);
+  assert.equal(rapidTap(taps, 3001), false);
+  assert.equal(rapidTap(taps, 3010), true);
+  assert.equal(rapidTap(taps, 3100), false);
+});
 
 test("A pile is stable, touches the floor and grows without disturbing earlier coins", () => {
   assert.deepEqual(pile(0, 0), []);

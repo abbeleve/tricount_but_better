@@ -60,7 +60,8 @@ function LedgerBudget({ ledger, month, setMonth }: { ledger: TeamDetail; month: 
   const monthData = budget.isSuccess && !budget.isPlaceholderData ? budget.data : undefined;
 
   return <>
-    {budget.data ? <BudgetSummary totals={budget.data.overall} currency={ledger.currency} />
+    {budget.data ? <BudgetSummary totals={budget.data.overall} currency={ledger.currency}
+      ledgerId={ledger.id} fresh={!!monthData && !budget.isFetching} />
       : budget.isPending && <Card className="p-4"><Skeleton className="h-56 w-full" /></Card>}
     <Card className="min-w-0 p-4 sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">

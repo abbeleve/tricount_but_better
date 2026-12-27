@@ -5,6 +5,7 @@ import { Button, Card, FormError, Skeleton, cx } from "./ui";
 import { PhotoCutter } from "./PhotoCutter";
 import { keys, useScanJob, useServerConfig } from "../hooks/queries";
 import { ApiError, api } from "../lib/api";
+import { todayLocal } from "../lib/dates";
 import { useI18n } from "../lib/i18n";
 import { claimScan, forgetOrigin, rememberOrigin } from "../lib/scanJobs";
 import type { ReceiptScan, ScanJob } from "../lib/types";
@@ -96,7 +97,9 @@ export function ReceiptScanner<T = ReceiptScan>({
         reader.onerror = () => reject(new Error("Could not read this photo."));
         reader.readAsDataURL(file);
       })));
-      return api<ScanJob>(path ?? `/teams/${teamId}/receipts/jobs`, { body: { ...body, images } });
+      return api<ScanJob>(path ?? `/teams/${teamId}/receipts/jobs`, {
+        body: path ? { ...body, images } : { ...body, images, today: todayLocal() },
+      });
     },
     // Runs even if the page was left while the photos went up, so the header
     // can still bring the scan back here.

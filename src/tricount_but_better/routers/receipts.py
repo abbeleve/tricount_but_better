@@ -4,15 +4,21 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 import re
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import date
 
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from ..awards import local_day
 from ..catalog import (
     Levels,
     alias_products,
@@ -26,7 +32,7 @@ from ..config import get_settings
 from ..db import SessionLocal
 from ..deps import DbSession, Membership, TeamDep
 from ..images import ImageError, normalise_image
-from ..models import Expense, ExpenseItem, Product, Shop, Team, TeamMember
+from ..models import Expense, ExpenseItem, Product, ReceiptScanCount, Shop, Team, TeamMember
 from ..money import MoneyError, to_minor
 from ..scan_jobs import ScanJob, ScanKind, TooManyScans
 from ..scan_jobs import jobs as scan_jobs
@@ -47,6 +53,7 @@ _DATA_URL = re.compile(r"^data:image/[\w.+-]+;base64,([A-Za-z0-9+/=]+)$")
 
 class ReceiptScanIn(BaseModel):
     images: list[str] = Field(min_length=1)
+    today: date | None = None
 
 
 class ScanCatalog:
@@ -257,7 +264,28 @@ def _to_out(parsed: ParsedReceipt, currency: str, catalog: ScanCatalog) -> Recei
     )
 
 
-async def read_receipt(session: Session, team: Team, images: list[bytes]) -> ReceiptScanOut:
+def _count_scan(session: Session, membership_id: uuid.UUID, day: date) -> None:
+    """Atomic across concurrent jobs, one small counter per member and month."""
+    insert = sqlite_insert if session.get_bind().dialect.name == "sqlite" else pg_insert
+    increment = (
+        insert(ReceiptScanCount)
+        .values(membership_id=membership_id, month=day.replace(day=1), count=1)
+        .on_conflict_do_update(
+            index_elements=["membership_id", "month"], set_={"count": ReceiptScanCount.count + 1}
+        )
+    )
+    try:
+        session.execute(increment)
+        session.commit()
+    except SQLAlchemyError:
+        # A member may have left during OCR. Do not lose a successful scan.
+        session.rollback()
+        logging.getLogger(__name__).exception("Could not count a shared receipt scan")
+
+
+async def read_receipt(
+    session: Session, team: Team, images: list[bytes], membership_id: uuid.UUID, day: date
+) -> ReceiptScanOut:
     """Read receipt photos into lines matched to the team's shops and goods.
 
     Raises VlmError when nothing usable comes back.
@@ -268,7 +296,10 @@ async def read_receipt(session: Session, team: Team, images: list[bytes]) -> Rec
     # and an open SQLite snapshot that long holds back the WAL checkpoint.
     session.commit()
     result = await get_parser(settings).parse(images, catalog.hints)
-    return _to_out(result.receipt, result.receipt.currency or team.currency, catalog)
+    parsed = _to_out(result.receipt, result.receipt.currency or team.currency, catalog)
+    if team.personal_owner_id is None:
+        _count_scan(session, membership_id, day)
+    return parsed
 
 
 def start_scan(
@@ -303,7 +334,7 @@ async def scan_receipt(
     """Read a receipt within the request. The app starts a job instead; see below."""
     images = decode_images(payload.images)
     try:
-        return await read_receipt(session, team, images)
+        return await read_receipt(session, team, images, membership.id, local_day(payload.today))
     except VlmUnavailable as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
     except VlmError as exc:
@@ -314,6 +345,10 @@ async def scan_receipt(
 async def start_receipt_scan(payload: ReceiptScanIn, membership: Membership) -> ScanJobOut:
     """Read a receipt in the background; ``/api/scans/{id}`` says when it is done."""
     images = decode_images(payload.images)
+    day = local_day(payload.today)
+    membership_id = membership.id
     return start_scan(
-        membership, "receipt", lambda session, team: read_receipt(session, team, images)
+        membership,
+        "receipt",
+        lambda session, team: read_receipt(session, team, images, membership_id, day),
     )

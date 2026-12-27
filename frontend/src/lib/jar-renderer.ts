@@ -1,8 +1,8 @@
 import { fragment, vertex } from "./jar-materials";
-import { CAPACITY, COIN_HEIGHT, COIN_RADIUS, type Coin } from "./jar-motion";
+import { CAPACITY, COIN_HEIGHT, COIN_RADIUS, type Coin, type JarEffects } from "./jar-motion";
 
 export interface JarRenderer {
-  draw(coins: Coin[], lift: number, tilt: number, moving: boolean): void;
+  draw(coins: Coin[], lift: number, tilt: number, moving: boolean, effects: JarEffects): void;
   dispose(): void;
 }
 
@@ -123,7 +123,7 @@ export function createJar(canvas: HTMLCanvasElement, label: string, amount: stri
     for (let i = 0; i < (instances ? 4 : 2); i++) {
       if (i === 2) gl.bindBuffer(gl.ARRAY_BUFFER, instances!);
       gl.enableVertexAttribArray(i);
-      gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 24, i%2*12);
+      gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 24, (i % 2) * 12);
       if (i >= 2) gl.vertexAttribDivisor(i, 1);
     }
     return (count = 1) => {
@@ -156,6 +156,7 @@ export function createJar(canvas: HTMLCanvasElement, label: string, amount: stri
       [0, -half], [COIN_RADIUS, -half], [COIN_RADIUS, half], [0, half],
     ], 14, instances);
     const drawLid = mesh(lid, 144);
+    const drawDiamond = mesh([[0, -.13], [.165, .035], [.16, .05], [.093, .119], [0, .119]], 9);
     const drawJar = mesh(jar, 128);
     const part = gl.getUniformLocation(main, "part");
     const pose = gl.getUniformLocation(main, "pose");
@@ -190,7 +191,7 @@ export function createJar(canvas: HTMLCanvasElement, label: string, amount: stri
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height);
 
     return {
-      draw(coins, lift, tilt, moving) {
+      draw(coins, lift, tilt, moving, { open, diamond }) {
         // Halve the pixel workload in flight, then restore the full-size label.
         const scale = moving ? .7 : 1;
         if (canvas.width !== Math.round(width * scale)) {
@@ -224,8 +225,18 @@ export function createJar(canvas: HTMLCanvasElement, label: string, amount: stri
         gl.cullFace(gl.BACK);
         gl.uniform1i(part, 1);
         drawCoins(coins.length);
-        gl.uniform1i(part, 2);
-        drawLid();
+        if (!open) {
+          gl.uniform1i(part, 2);
+          drawLid();
+        }
+        if (diamond) {
+          gl.uniform1i(part, 5);
+          gl.vertexAttrib3f(2, diamond.x, diamond.y, diamond.z);
+          gl.vertexAttrib3f(3, diamond.rx, diamond.ry, diamond.rz);
+          drawDiamond();
+          gl.vertexAttrib3f(2, 0, 0, 0);
+          gl.vertexAttrib3f(3, 0, 0, 0);
+        }
         // Refract the back wall and the pile through the front layer of glass.
         gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, canvas.width, canvas.height);
         gl.uniform1i(part, 4);

@@ -7,6 +7,7 @@ import { useI18n } from "../lib/i18n";
 import { expenseAnchor, expensePosition, spendingParams, type ExpenseAnchor, type SpendingScope } from "../lib/spending";
 import { spendingDate } from "../lib/spending-format";
 import { Button, ErrorState, Money, Skeleton } from "./ui";
+import { ProductEquivalent } from "./ProductEquivalent";
 
 interface Range {
   scope: SpendingScope;
@@ -146,5 +147,7 @@ export function SpendingCategories({ scope, start, end, label }: Range) {
           </SpendingDetails>
         </li>;
       })}</ul>}
+    {query.isSuccess && query.data.some((row) => row.total > 0) &&
+      <ProductEquivalent key={scope.teamId} teamId={scope.teamId} currency={scope.currency} rows={query.data} />}
   </section>;
 }

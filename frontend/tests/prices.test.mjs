@@ -5,13 +5,21 @@ import ts from "typescript";
 
 const source = await readFile(new URL("../src/lib/prices.ts", import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
-const { paidPerUnit, priceGap, compareWithOtherShops, basketElsewhere, daysUntil, addDaysIso, priceSpread, defaultDecision, initialAnswers, receiptVsUsual, worthATrip } =
+const { buyingPower, paidPerUnit, priceGap, compareWithOtherShops, basketElsewhere, daysUntil, addDaysIso, priceSpread, defaultDecision, initialAnswers, receiptVsUsual, worthATrip } =
   await import(`data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
 
 const row = (shop_id, price, extra = {}) => ({
   shop_id, shop_name: shop_id.toUpperCase(), price, regular_price: price, regular_on: null,
   sale_price: null, sale_on: null, sale_until: null, on_sale: false,
   last_paid: null, last_paid_on: null, last_paid_on_sale: false, ...extra,
+});
+
+test("Spending buys whole packs or grams at a positive current price", () => {
+  assert.equal(buyingPower(4799, 100, false), 47);
+  assert.equal(buyingPower(1, 3, true), .333);
+  assert.equal(buyingPower(99, 100, false), 0);
+  assert.equal(buyingPower(-100, 100, false), null);
+  for (const price of [0, -3, null, undefined, NaN]) assert.equal(buyingPower(120, price, true), null);
 });
 
 test("Per-unit price comes from the line total, like the server", () => {

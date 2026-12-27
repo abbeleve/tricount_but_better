@@ -1,4 +1,4 @@
-import { COIN_HEIGHT, COIN_RADIUS, type Coin } from "./jar-motion";
+import { COIN_HEIGHT, COIN_RADIUS, type Coin, type JarEffects } from "./jar-motion";
 
 const { sin, cos } = Math;
 const up = cos(.18), depth = sin(.18);
@@ -48,7 +48,7 @@ export function fallbackJar(canvas: HTMLCanvasElement, label: string, amount: st
   };
 
   return {
-    draw(coins: Coin[], lift: number, tilt: number) {
+    draw(coins: Coin[], lift: number, tilt: number, _moving: boolean, { open, diamond }: JarEffects) {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.save();
       ctx.translate(canvas.width / 2, canvas.height / 2);
@@ -62,6 +62,16 @@ export function fallbackJar(canvas: HTMLCanvasElement, label: string, amount: st
       ctx.clip(body);
       oval(101, 96, 19, "#6696ad55");
       [...coins].sort((a, b) => up * (a.z - b.z) + depth * (a.y - b.y)).forEach(drawCoin);
+      if (diamond) {
+        ctx.save();
+        ctx.translate(diamond.x * 100, ((1.135 - diamond.y) * up + diamond.z * depth) * 100);
+        ctx.rotate(-diamond.rz);
+        ctx.fillStyle = gradient(17, "#1177ee", "#b2ffff", "#2377eb");
+        ctx.fill(new Path2D("M-17 0L-10 -10H10L17 0L0 15Z"));
+        ctx.fillStyle = "#e3ffff";
+        ctx.fill(new Path2D("M-10 -10L0 15L7 -1Z"));
+        ctx.restore();
+      }
       ctx.restore();
       ctx.strokeStyle = "#7094a8";
       ctx.lineWidth = 2;
@@ -78,6 +88,7 @@ export function fallbackJar(canvas: HTMLCanvasElement, label: string, amount: st
       ctx.fillStyle = negative ? "#a13314" : "#332817";
       ctx.font = "700 21px system-ui, sans-serif";
       ctx.fillText(amount, 0, 62, 156);
+      if (open) { ctx.restore(); return; }
       ctx.fillStyle = metal;
       ctx.fillRect(-81, -94, 162, 21);
       oval(-73, 81, 14, metal);

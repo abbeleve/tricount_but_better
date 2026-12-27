@@ -142,6 +142,13 @@ void main() {
   vec3 n = normalize(N), v = normalize(vec3(0.,0.,15.38)-eye);
   if(part == 1) {
     color = vec4(gold(n,v),1.);
+  } else if(part == 5) {
+    // Flat crown and pavilion facets. Alternate bright and dark reflections.
+    vec3 facet = normalize(cross(dFdx(eye), dFdy(eye)));
+    vec3 ray = reflect(-v,facet);
+    float fire = .5 + .5 * sin(ray.x * 17. + ray.y * 11.);
+    vec3 crystal = mix(vec3(.05,.38,.9),vec3(.29,1.,1.),fire);
+    color = vec4(crystal + .38 * studio(ray),1.);
   } else if(part == 2) {
     float a = atan(local.x,local.z);
     float ribs = band(local.y,2.018,.046,.017);

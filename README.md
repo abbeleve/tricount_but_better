@@ -44,13 +44,28 @@ Photograph the receipt, and a vision model reads it into editable line items.
   In **Everyone**, select a person's amount to see their purchases for the day.
   **By category** follows the selected period and person. Select a category to
   see the receipts behind the total. Each item uses its own category when set
-  and falls back to the receipt category.
+  and falls back to the receipt category. **What could that buy?** converts a
+  total or a single category to whole packs or kilograms using the lowest
+  current group price. Shuffle the product or try a custom price without saving it.
+- **Reactions** — tap 💀, 🤨, 🔥 or 🗿 under another person's shared purchase.
+  Each person gets one reaction per expense. Tap again to remove it or pick a
+  different one. A deleted expense goes through a little paper shredder once
+  the server confirms the deletion.
+- **Monthly awards** — open **People** to see the winners for a month. Tap an
+  avatar for that member's collection. Everyone tied for first earns a badge.
+  The third, sixth and twelfth wins in a category unlock higher rarity levels.
+  Only group activity counts. Purchases are credited to the payer. Paparazzi
+  counts successful group receipt scans starting when the feature is deployed.
+  The counter stores only the membership, month and count.
 - **Planned purchases** — keep a shopping list with optional prices. Finish the
   purchase through the expense form; plans do not affect balances.
 - **Budget** — the jar shows the all-time balance. Its label gives the exact
   amount and the coins show the share of income left after expenses. Tap the
-  jar to make it hop and shuffle the coins. Choosing a month changes the chart
-  and income list. **My budget** is private to you. It
+  jar to make it hop, shuffle the coins and occasionally uncover a diamond.
+  Ten taps in three seconds send the lid and coins flying. On supported phones,
+  enable the tilt control to roll the coins. When you revisit a budget, the
+  jar animates changes since the last confirmed balance in the session.
+  Choosing a month changes the chart and income list. **My budget** is private to you. It
   deducts your personal purchases and your share of shared expenses, regardless
   of who paid. **Team budget** uses only shared income and shared expenses.
   Refunds reduce spending; plans and paybacks are excluded. Recording income
