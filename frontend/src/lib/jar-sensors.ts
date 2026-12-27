@@ -1,11 +1,14 @@
 import { gravity, shakeDetector } from "./jar-motion";
 
 type Sensor = { requestPermission?: () => Promise<string> };
+export type SensorStart = "auto" | "manual";
 
 // WebKit requires a user gesture for sensor access. Request both permissions
 // before awaiting either one, and keep tilt if only motion was denied.
-async function permission(sensor: Sensor | undefined): Promise<boolean> {
+async function permission(sensor: Sensor | undefined, start: SensorStart): Promise<boolean> {
   if (!sensor) return false;
+  // On entry just listen. This also covers previously granted permission on iOS.
+  if (start === "auto") return true;
   try {
     return !sensor.requestPermission || await sensor.requestPermission() === "granted";
   } catch {
@@ -17,7 +20,6 @@ async function permission(sensor: Sensor | undefined): Promise<boolean> {
 function coinSound() {
   try {
     const audio = new AudioContext();
-    void audio.resume().catch(() => {});
     const buffer = audio.createBuffer(1, Math.ceil(audio.sampleRate * .84), audio.sampleRate);
     const samples = buffer.getChannelData(0);
     for (const impact of [.01, .05, .105, .49, .56, .59, .66]) {
@@ -31,6 +33,9 @@ function coinSound() {
     }
     let active: AudioBufferSourceNode | undefined;
     return {
+      resume() {
+        if (audio.state === "suspended") void audio.resume().catch(() => {});
+      },
       play() {
         if (audio.state !== "running") return;
         active = audio.createBufferSource();
@@ -49,26 +54,39 @@ function coinSound() {
 
 export type SensorState = "off" | "pending" | "on" | "tilt" | "blocked";
 
-/** Called directly from a tap so Web Audio can unlock on mobile. */
+/** Manual activation must run directly in the phone button's click handler. */
 export function watchJarSensors(
   host: HTMLElement,
   lean: (value: number) => void,
   shuffle: () => boolean,
   report: (state: SensorState) => void,
+  start: SensorStart,
 ) {
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
-  let sound = typeof window.DeviceMotionEvent !== "undefined" ? coinSound() : undefined;
+  let sound: ReturnType<typeof coinSound>;
   let detect = shakeDetector();
   let disposed = false, inView = true, hasTilt = false, pending = true;
   let timer = 0;
   const visible = () => !disposed && inView && !document.hidden && !reduced.matches;
+
+  // Motion works before the first tap. Some browsers require a tap for sound.
+  function unlockAudio() {
+    if (!visible()) return;
+    sound ??= coinSound();
+    sound?.resume();
+  }
+
+  function unavailable() {
+    stop();
+    report(start === "auto" ? "off" : "blocked");
+  }
 
   function visibility() {
     window.clearTimeout(timer);
     if (visible()) {
       // Some browsers expose the event constructor but send only null readings.
       if (pending) timer = window.setTimeout(() => {
-        if (!hasTilt) { stop(); report("blocked"); return; }
+        if (!hasTilt) { unavailable(); return; }
         pending = false;
         window.removeEventListener("devicemotion", motion);
         sound?.close();
@@ -99,9 +117,11 @@ export function watchJarSensors(
     if (pending) {
       pending = false;
       window.clearTimeout(timer);
+      document.addEventListener("click", unlockAudio, true);
       report("on");
     }
     if (shake && shuffle()) {
+      sound ??= coinSound();
       sound?.play();
       navigator.vibrate?.(18);
     }
@@ -113,6 +133,7 @@ export function watchJarSensors(
     window.clearTimeout(timer);
     observer?.disconnect();
     document.removeEventListener("visibilitychange", visibility);
+    document.removeEventListener("click", unlockAudio, true);
     reduced.removeEventListener("change", reduce);
     window.removeEventListener("devicemotion", motion);
     window.removeEventListener("deviceorientation", orient);
@@ -124,12 +145,13 @@ export function watchJarSensors(
   }
 
   reduced.addEventListener("change", reduce);
+  if (start === "manual" && typeof window.DeviceMotionEvent !== "undefined") unlockAudio();
   void Promise.all([
-    permission(window.DeviceMotionEvent as Sensor),
-    permission(window.DeviceOrientationEvent as Sensor),
+    permission(window.DeviceMotionEvent as Sensor, start),
+    permission(window.DeviceOrientationEvent as Sensor, start),
   ]).then(([canShake, canTilt]) => {
     if (disposed) return;
-    if (!canShake && !canTilt) { stop(); report("blocked"); return; }
+    if (!canShake && !canTilt) { unavailable(); return; }
     observer?.observe(host);
     document.addEventListener("visibilitychange", visibility);
     if (canShake) window.addEventListener("devicemotion", motion);

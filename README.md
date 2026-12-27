@@ -65,11 +65,12 @@ Photograph the receipt, and a vision model reads it into editable line items.
 - **Budget** — the jar shows the all-time balance. Its label gives the exact
   amount and the coins show the share of income left after expenses. Tap the
   jar to make it hop, shuffle the coins and occasionally uncover a diamond.
-  Ten taps in three seconds send the lid and coins flying. On supported phones,
-  tap the phone icon to enable motion. Tilt to roll the coins or shake the
-  phone to shuffle them with a short clink and light vibration where supported.
-  Tap the icon again to turn motion off. When you revisit a budget, the
-  jar animates changes since the last confirmed balance in the session.
+  Ten taps in three seconds send the lid and coins flying. Motion is on by
+  default on supported phones. Tilt to roll the coins or shake the phone to
+  shuffle them with a short clink and light vibration where supported. Tap
+  the phone icon if the browser needs permission, or to turn motion off on
+  this device. When you revisit a budget, the jar animates changes since the
+  last confirmed balance in the session.
   Choosing a month changes the chart and income list. **My budget** is private to you. It
   deducts your personal purchases and your share of shared expenses, regardless
   of who paid. **Team budget** uses only shared income and shared expenses.

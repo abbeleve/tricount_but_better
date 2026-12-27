@@ -1,14 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { prefersReducedMotion } from "../lib/entrance";
 import { useI18n } from "../lib/i18n";
 import { mountJar } from "../lib/jar";
 import { CAPACITY } from "../lib/jar-motion";
-import { watchJarSensors, type SensorState } from "../lib/jar-sensors";
+import { watchJarSensors, type SensorStart, type SensorState } from "../lib/jar-sensors";
 import { formatMoney } from "../lib/money";
 import { budgetCoinCount } from "../lib/spending";
 import type { BudgetTotals } from "../lib/types";
 import { Card, Money, cx } from "./ui";
+
+const MOTION_KEY = "tbb.jarMotion";
 
 interface SummaryProps {
   totals: BudgetTotals;
@@ -31,34 +33,62 @@ function BalanceJar({ totals, currency, ledgerId, fresh }: SummaryProps) {
   const negative = totals.remaining < 0;
   const action = t("Shake the jar");
   const canShake = typeof window.DeviceMotionEvent !== "undefined";
-  const sensor = canShake || typeof window.DeviceOrientationEvent !== "undefined";
+  const sensor = navigator.maxTouchPoints > 0 && (canShake || typeof window.DeviceOrientationEvent !== "undefined");
   const sensorLabel = t(canShake ? "Tilt and shake your phone" : "Tilt coins with your phone");
   const enabled = motion === "on" || motion === "tilt" || motion === "pending";
 
-  function shake(source: "tap" | "phone") {
+  const shake = useCallback((source: "tap" | "phone") => {
     const event = jar.current?.shake(prefersReducedMotion(), source);
     if (event) setNotice(event === "burst" ? "Coin storm!" : event === "diamond" ? "You found a diamond!" : "");
     return !!event;
-  }
+  }, []);
 
-  function toggleMotion() {
+  const startMotion = useCallback((start: SensorStart) => {
     stopSensors.current?.();
-    setNotice("");
-    if (enabled || prefersReducedMotion()) { setMotion("off"); return; }
-    setMotion("pending");
+    // Keep the permission button available until automatic readings arrive.
+    if (start === "manual") setMotion("pending");
     stopSensors.current = watchJarSensors(
       host.current!,
       value => jar.current?.lean(value),
       () => shake("phone"),
       state => {
         setMotion(state);
+        if (start === "auto") return;
         if (state === "on") setNotice("Shake your phone to hear the coins");
         if (state === "tilt" && canShake) setNotice("Tilt only. Shake unavailable.");
       },
+      start,
     );
-  }
+  }, [canShake, shake]);
 
-  useEffect(() => () => stopSensors.current?.(), []);
+  useEffect(() => {
+    if (!sensor) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+    function autoStart() {
+      if (reduced.matches) return;
+      try { if (localStorage.getItem(MOTION_KEY) === "off") return; } catch { /* private browsing */ }
+      startMotion("auto");
+    }
+    autoStart();
+    reduced.addEventListener("change", autoStart);
+    return () => {
+      reduced.removeEventListener("change", autoStart);
+      stopSensors.current?.();
+    };
+  }, [sensor, startMotion]);
+
+  function toggleMotion() {
+    if (prefersReducedMotion()) return;
+    setNotice("");
+    try {
+      if (enabled) localStorage.setItem(MOTION_KEY, "off");
+      else localStorage.removeItem(MOTION_KEY);
+    } catch { /* private browsing */ }
+    if (enabled) {
+      stopSensors.current?.();
+      setMotion("off");
+    } else startMotion("manual");
+  }
 
   useEffect(() => {
     if (!notice) return;
@@ -103,7 +133,7 @@ function BalanceJar({ totals, currency, ledgerId, fresh }: SummaryProps) {
         <strong className="text-lg [overflow-wrap:anywhere]">{amount}</strong>
       </span>
     </button>
-    {sensor && navigator.maxTouchPoints > 0 && <button type="button" onClick={toggleMotion} aria-pressed={enabled}
+    {sensor && <button type="button" onClick={toggleMotion} aria-pressed={enabled}
       aria-label={sensorLabel} title={sensorLabel}
       className="absolute right-0 top-0 grid size-11 place-items-center rounded-full text-muted hover:bg-surface-2 aria-pressed:bg-surface-2 aria-pressed:text-body motion-reduce:hidden">
       <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
