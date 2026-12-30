@@ -78,18 +78,13 @@ def simplify_debts(net: dict[uuid.UUID, int]) -> list[Transfer]:
 
 def team_net(session: Session, team_id: uuid.UUID) -> dict[uuid.UUID, int]:
     """Net balance per user for one team, read straight from the ledger tables."""
-    payments = list(
-        session.execute(
-            select(Expense.payer_id, Expense.total).where(Expense.team_id == team_id)
-        ).all()
-    )
-    debts = list(
-        session.execute(
-            select(ExpenseShare.user_id, ExpenseShare.amount)
-            .join(Expense, Expense.id == ExpenseShare.expense_id)
-            .where(Expense.team_id == team_id)
-        ).all()
-    )
+    # Each member share credits its payer and debits its consumer equally.
+    # Guest shares go directly to the payer, outside team debt simplification.
+    shares = session.execute(
+        select(Expense.payer_id, ExpenseShare.user_id, ExpenseShare.amount)
+        .join(Expense, Expense.id == ExpenseShare.expense_id)
+        .where(Expense.team_id == team_id, ExpenseShare.user_id.is_not(None))
+    ).all()
     settlements = list(
         session.execute(
             select(Settlement.from_user_id, Settlement.to_user_id, Settlement.amount).where(
@@ -98,7 +93,7 @@ def team_net(session: Session, team_id: uuid.UUID) -> dict[uuid.UUID, int]:
         ).all()
     )
     return net_from_rows(
-        [(r[0], r[1]) for r in payments],
-        [(r[0], r[1]) for r in debts],
+        [(payer, amount) for payer, _, amount in shares],
+        [(consumer, amount) for _, consumer, amount in shares],
         [(r[0], r[1], r[2]) for r in settlements],
     )

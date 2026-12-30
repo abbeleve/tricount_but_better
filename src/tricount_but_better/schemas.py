@@ -210,9 +210,26 @@ class CategoryOut(ORMModel):
 # ----------------------------------------------------------------------- expenses
 
 
+GuestName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+
+
 class ShareIn(BaseModel):
-    user_id: uuid.UUID
+    user_id: uuid.UUID | None = None
+    guest_name: GuestName | None = None
     weight: Decimal = Field(default=Decimal(1), ge=0)
+
+    @model_validator(mode="after")
+    def _one_participant(self) -> Self:
+        if (self.user_id is None) == (self.guest_name is None):
+            raise ValueError("choose either a team member or a guest")
+        return self
+
+    @property
+    def participant(self) -> uuid.UUID | str:
+        if self.user_id is not None:
+            return self.user_id
+        assert self.guest_name is not None
+        return self.guest_name
 
 
 # How sure a scanned line's product is. "receipt": this shop printed the line
@@ -266,7 +283,7 @@ class ItemIn(BaseModel):
 
     @model_validator(mode="after")
     def _unique_participants(self) -> Self:
-        seen = {s.user_id for s in self.shares}
+        seen = {s.participant for s in self.shares}
         if len(seen) != len(self.shares):
             raise ValueError(f"'{self.name}' lists the same person twice")
         if all(s.weight == 0 for s in self.shares):
@@ -297,7 +314,7 @@ class ExpenseBase(BaseModel):
                 raise ValueError("a total-split expense needs at least one participant")
             if self.items:
                 raise ValueError("a total-split expense cannot carry line items")
-            seen = {s.user_id for s in self.shares}
+            seen = {s.participant for s in self.shares}
             if len(seen) != len(self.shares):
                 raise ValueError("the same person is listed twice")
             if all(s.weight == 0 for s in self.shares):
@@ -307,6 +324,11 @@ class ExpenseBase(BaseModel):
                 raise ValueError("an itemised expense needs at least one line")
             if self.shares:
                 raise ValueError("an itemised expense derives its shares from its lines")
+        # A name identifies the same guest across lines of just this receipt.
+        names = {s.guest_name for s in self.shares if s.guest_name}
+        names.update(s.guest_name for item in self.items for s in item.shares if s.guest_name)
+        if len({name.casefold() for name in names}) != len(names):
+            raise ValueError("use a distinct name for each guest")
         return self
 
 
@@ -318,10 +340,26 @@ class ExpenseUpdate(ExpenseBase):
     pass
 
 
-class ShareOut(BaseModel):
+class ShareOut(ORMModel):
     user_id: uuid.UUID
     amount: int
     weight: Decimal | None = None
+
+
+class GuestShareOut(ORMModel):
+    guest_name: str
+    amount: int
+    weight: Decimal | None
+
+
+class ExpenseGuestOut(GuestShareOut):
+    id: uuid.UUID
+    guest_paid: int
+
+
+class GuestPaymentIn(BaseModel):
+    # Absolute, signed payment to date. A retry or undo must not double it.
+    paid: int = Field(strict=True, gt=-(2**53), lt=2**53)
 
 
 class ExpenseItemOut(BaseModel):
@@ -331,7 +369,7 @@ class ExpenseItemOut(BaseModel):
     unit_price: int
     total: int
     category_id: uuid.UUID | None
-    shares: list[ShareOut]
+    shares: list[ShareOut | GuestShareOut]
     product_id: uuid.UUID | None = None
     on_sale: bool = False
     regular_unit_price: int | None = None
@@ -364,7 +402,7 @@ class ExpenseOut(BaseModel):
     source: ExpenseSource
     receipt_id: uuid.UUID | None
     created_at: datetime
-    shares: list[ShareOut]
+    shares: list[ShareOut | ExpenseGuestOut]
     items: list[ExpenseItemOut]
     reactions: ReactionsOut = Field(default_factory=ReactionsOut)
     # Only on a create or update: receipt prices that differ from what the shop's
@@ -678,10 +716,23 @@ class TransferOut(BaseModel):
     amount: int
 
 
+class GuestDebtOut(BaseModel):
+    id: uuid.UUID
+    guest_name: str
+    expense_id: uuid.UUID
+    title: str
+    spent_at: date
+    payer_id: uuid.UUID
+    payer_name: str
+    guest_paid: int
+    outstanding: int
+
+
 class BalancesOut(BaseModel):
     currency: str
     balances: list[BalanceOut]
     transfers: list[TransferOut]
+    guest_debts: list[GuestDebtOut]
     total_spend: int
 
 
@@ -734,7 +785,7 @@ class PersonSpendingOut(BaseModel):
     """One person's spending by purchase date, in both senses.
 
     ``paid`` is what they paid at the till; ``share`` is what their part of
-    each expense came to. Across all people each sums to the team's spending.
+    each expense came to. Member shares plus guest shares sum to the spending.
     """
 
     user_id: uuid.UUID
@@ -747,6 +798,7 @@ class PersonSpendingOut(BaseModel):
 class PeopleSpendingOut(BaseModel):
     currency: str
     people: list[PersonSpendingOut]
+    guests: list[DailySpendingOut]
 
 
 class CategoryTotalOut(BaseModel):

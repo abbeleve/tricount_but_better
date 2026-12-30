@@ -39,7 +39,7 @@ def notify_expense_created(session: Session, expense: Expense, actor: User) -> l
     if expense.team.personal_owner_id is not None:
         return []
     session.flush()  # assigns the expense its id
-    shares = {share.user_id: share.amount for share in expense.shares}
+    shares = {s.user_id: s.amount for s in expense.shares if s.user_id is not None}
     recipients = session.scalars(
         select(TeamMember.user_id).where(
             TeamMember.team_id == expense.team_id, TeamMember.user_id != actor.id

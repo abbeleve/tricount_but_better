@@ -226,6 +226,25 @@ export function useDeleteExpense(teamId: string) {
   });
 }
 
+/** A direct guest payment changes only the receipt and outstanding guest list. */
+export function useGuestPayment(teamId: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ expenseId, shareId, paid }: { expenseId: string; shareId: string; paid: number }) =>
+      api<void>(`/teams/${teamId}/expenses/${expenseId}/guests/${shareId}`, {
+        method: "PUT", body: { paid },
+      }),
+    // Re-fetch on a stale id too, in case another device edited this receipt.
+    onSettled: async (_, __, { expenseId }) => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: keys.balances(teamId) }),
+        client.invalidateQueries({ queryKey: keys.expenses(teamId) }),
+        client.invalidateQueries({ queryKey: keys.expense(teamId, expenseId) }),
+      ]);
+    },
+  });
+}
+
 export function useSettleUp(teamId: string) {
   const invalidate = useTeamInvalidation(teamId);
   return useMutation({

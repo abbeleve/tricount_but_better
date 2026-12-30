@@ -395,7 +395,7 @@ class Expense(Base):
         order_by="ExpenseItem.position",
     )
     shares: Mapped[list[ExpenseShare]] = relationship(
-        back_populates="expense", cascade="all, delete-orphan"
+        back_populates="expense", cascade="all, delete-orphan", order_by="ExpenseShare.position"
     )
     reactions: Mapped[list[ExpenseReaction]] = relationship(viewonly=True)
 
@@ -428,29 +428,52 @@ class ExpenseItem(Base):
 
     expense: Mapped[Expense] = relationship(back_populates="items")
     shares: Mapped[list[ItemShare]] = relationship(
-        back_populates="item", cascade="all, delete-orphan"
+        back_populates="item", cascade="all, delete-orphan", order_by="ItemShare.position"
     )
 
 
-class ItemShare(Base):
+class _Participant:
+    """A member or a name scoped to this receipt. Order breaks rounding ties."""
+
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    guest_name: Mapped[str | None] = mapped_column(String(80))
+    position: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+
+    @property
+    def participant(self) -> uuid.UUID | str:
+        if self.guest_name is not None:
+            return self.guest_name
+        assert self.user_id is not None
+        return self.user_id
+
+    @participant.setter
+    def participant(self, value: uuid.UUID | str) -> None:
+        self.user_id = value if isinstance(value, uuid.UUID) else None
+        self.guest_name = value if isinstance(value, str) else None
+
+
+class ItemShare(_Participant, Base):
     """Who is on the hook for one receipt line, and by how much."""
 
     __tablename__ = "item_shares"
-    __table_args__ = (UniqueConstraint("item_id", "user_id", name="uq_item_share"),)
+    __table_args__ = (
+        UniqueConstraint("item_id", "user_id", name="uq_item_share"),
+        UniqueConstraint("item_id", "guest_name", name="uq_item_guest"),
+        CheckConstraint("(user_id IS NULL) <> (guest_name IS NULL)", name="ck_item_participant"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
     item_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("expense_items.id", ondelete="CASCADE"), index=True
     )
-    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     weight: Mapped[Decimal] = mapped_column(Numeric(10, 4), default=Decimal(1))
     amount: Mapped[int] = mapped_column(BigInteger, default=0)
 
     item: Mapped[ExpenseItem] = relationship(back_populates="shares")
 
 
-class ExpenseShare(Base):
-    """Canonical per-user ledger row. Always the rollup of the whole expense.
+class ExpenseShare(_Participant, Base):
+    """Canonical per-participant ledger row. Always the rollup of the whole expense.
 
     For ``split_mode == items`` these rows are *derived* from ``ItemShare`` and
     recomputed on every write, so balance queries never need to know which mode
@@ -458,20 +481,26 @@ class ExpenseShare(Base):
     """
 
     __tablename__ = "expense_shares"
-    __table_args__ = (UniqueConstraint("expense_id", "user_id", name="uq_expense_share"),)
+    __table_args__ = (
+        Index("ix_expense_shares_user_id", "user_id"),
+        UniqueConstraint("expense_id", "user_id", name="uq_expense_share"),
+        UniqueConstraint("expense_id", "guest_name", name="uq_expense_guest"),
+        CheckConstraint("(user_id IS NULL) <> (guest_name IS NULL)", name="ck_expense_participant"),
+        CheckConstraint("guest_name IS NOT NULL OR guest_paid = 0", name="ck_guest_payment"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
     expense_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("expenses.id", ondelete="CASCADE"), index=True
     )
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), index=True
-    )
+    # Signed amount already returned to the payer. If a receipt is corrected
+    # later, the difference remains outstanding, including overpayments.
+    guest_paid: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     weight: Mapped[Decimal | None] = mapped_column(Numeric(10, 4))
     amount: Mapped[int] = mapped_column(BigInteger)
 
     expense: Mapped[Expense] = relationship(back_populates="shares")
-    user: Mapped[User] = relationship()
+    user: Mapped[User | None] = relationship()
 
 
 class Settlement(Base):

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { BalanceMeter, CategoryBreakdown } from "./charts";
+import { GuestDebts } from "./GuestDebts";
 import { Button, Card, EmptyState, Money, Skeleton } from "./ui";
 import {
   useBalances,
@@ -77,7 +78,7 @@ export function BalancesTab({ team }: { team: TeamDetail }) {
         <h2 className="mb-1 text-sm font-semibold text-body">{t("Settle up")}</h2>
         <p className="mb-4 text-[13px] text-muted">
           {everyoneSettled
-            ? t("Nothing outstanding.")
+            ? t(balances.data.guest_debts.length ? "No debts between team members." : "Nothing outstanding.")
             : language === "ru"
               ? `Для погашения всех долгов ${transfers.length === 1 ? "нужен" : "нужно"} ${transfers.length} ${pluralRu(transfers.length, "перевод", "перевода", "переводов")}.`
               : t(transfers.length === 1 ? "{count} payment clears every debt in this team." : "{count} payments clear every debt in this team.", { count: transfers.length })}
@@ -106,7 +107,7 @@ export function BalancesTab({ team }: { team: TeamDetail }) {
         )}
 
         {everyoneSettled ? (
-          <p className="py-2 text-sm text-muted">{t("Everyone is square. Nice.")}</p>
+          !balances.data.guest_debts.length && <p className="py-2 text-sm text-muted">{t("Everyone is square. Nice.")}</p>
         ) : (
           <ul className="flex flex-col divide-y divide-line">
             {transfers.map((transfer) => {
@@ -153,6 +154,8 @@ export function BalancesTab({ team }: { team: TeamDetail }) {
           </ul>
         )}
       </Card>
+
+      <GuestDebts team={team} />
 
       <Card className="p-4 sm:p-5">
         <h2 className="mb-4 text-sm font-semibold text-body">{t("Spending by category")}</h2>

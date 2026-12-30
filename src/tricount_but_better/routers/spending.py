@@ -59,7 +59,7 @@ def _spending_lines(
     user: CurrentUser,
     start: date,
     end: date,
-    person: Annotated[list[uuid.UUID] | None, Query()] = None,
+    person: Annotated[list[uuid.UUID | Literal["guests"]] | None, Query()] = None,
     measure: Literal["paid", "share"] = "share",
 ) -> Subquery:
     """One row per line (or unsplit purchase) in [start, end).
@@ -87,17 +87,21 @@ def _spending_lines(
             Expense.spent_at < end,
         )
     )
+    user_ids = [p for p in person or [] if p != "guests"]
     if person and measure == "paid":
-        lines = lines.where(Expense.payer_id.in_(person))
+        lines = lines.where(Expense.payer_id.in_(user_ids))
     elif person:
         # Never join the whole receipt's shares onto its individual items.
+        selected = func.coalesce(ItemShare.user_id, ExpenseShare.user_id).in_(user_ids)
+        if "guests" in person:
+            selected |= func.coalesce(ItemShare.guest_name, ExpenseShare.guest_name).is_not(None)
         lines = (
             lines.outerjoin(ItemShare, ItemShare.item_id == ExpenseItem.id)
             .outerjoin(
                 ExpenseShare,
                 (ExpenseItem.id.is_(None)) & (ExpenseShare.expense_id == Expense.id),
             )
-            .where(func.coalesce(ItemShare.user_id, ExpenseShare.user_id).in_(person))
+            .where(selected)
         )
     return lines.subquery()
 
@@ -193,10 +197,23 @@ def people_spending(team: TeamDep, user: CurrentUser, session: DbSession) -> Peo
                 func.count(ExpenseShare.id),
             )
             .join(Expense, Expense.id == ExpenseShare.expense_id)
-            .where(Expense.team_id.in_(team_ids))
+            .where(Expense.team_id.in_(team_ids), ExpenseShare.user_id.is_not(None))
             .group_by(ExpenseShare.user_id, Expense.spent_at)
             .order_by(Expense.spent_at)
         ).all()
+    )
+    # One series keeps receipts reconcilable without turning names on unrelated
+    # purchases into a directory of people. Count a receipt with two guests once.
+    guests = session.execute(
+        select(
+            Expense.spent_at,
+            func.sum(ExpenseShare.amount),
+            func.count(Expense.id.distinct()),
+        )
+        .join(Expense, Expense.id == ExpenseShare.expense_id)
+        .where(Expense.team_id.in_(team_ids), ExpenseShare.guest_name.is_not(None))
+        .group_by(Expense.spent_at)
+        .order_by(Expense.spent_at)
     )
 
     members = session.execute(
@@ -219,6 +236,10 @@ def people_spending(team: TeamDep, user: CurrentUser, session: DbSession) -> Peo
 
     return PeopleSpendingOut(
         currency=team.currency,
+        guests=[
+            DailySpendingOut(date=day, total=amount, expense_count=count)
+            for day, amount, count in guests
+        ],
         people=[
             PersonSpendingOut(
                 user_id=user_id,

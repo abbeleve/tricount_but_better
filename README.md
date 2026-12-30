@@ -14,8 +14,17 @@ Photograph the receipt, and a vision model reads it into editable line items.
 - **Teams** — a flat, a trip, a household. Invite links, owners and members.
 - **Balances** — who is up, who is down, and the shortest set of payments that
   clears everything. Mark a payment as made and it settles.
+- **Guests** — choose **Add guest** on a shared or personal expense and enter
+  a name. Split the whole receipt with just that guest or select people on
+  each line. A guest needs no account and only appears on this receipt.
+  If you pay 1,200 ₽ for two, your budget records 600 ₽ and the guest owes
+  you 600 ₽ directly. Nobody else in the team owes anything for that meal.
+  Mark the debt settled under **Balances → Guest payments** or on the receipt.
+  Private guest payments appear under **Personal expenses** only. The receipt
+  keeps the amount already returned when its price changes. You can undo a
+  payment by reopening the receipt.
 - **Personal expenses** — under **Expenses → Personal expenses**, record purchases
-  just for yourself, without choosing a payer or participants. Only you can read
+  for yourself and optional guests. You are always the payer. Only you can read
   or change them; no notifications are sent and shared balances are unchanged.
   The main **Spending** tab includes shared purchases and the viewer's own
   personal expenses, including the per-person charts; nobody else sees those
@@ -72,7 +81,7 @@ Photograph the receipt, and a vision model reads it into editable line items.
   this device. When you revisit a budget, the jar animates changes since the
   last confirmed balance in the session.
   Choosing a month changes the chart and income list. **My budget** is private to you. It
-  deducts your personal purchases and your share of shared expenses, regardless
+  deducts your share of personal and shared purchases, regardless
   of who paid. Compare income and expenses across the six months ending with
   the selected month, or inspect the running balance for each day of that month.
   Legacy team income is retained but neither shown nor included in personal budgets.
@@ -165,9 +174,13 @@ largest-remainder method, so a three-way split of 100 ₽ is 34/33/33 and **not*
 33/33/33 with a kopeck lost. `sum(shares) == total` is enforced on every write
 and asserted in tests.
 
-Item-level splits are the source of truth for an itemised expense; the per-user
-totals the balance screen reads are recomputed from them on every write, so a
-balance query never has to know which mode an expense used.
+Item-level splits are the source of truth for an itemised expense. The app
+recomputes each participant's total on every write. Each share identifies
+either a member by `user_id` or a guest by `guest_name` within one expense.
+Only member shares enter team balances. **Who paid** shows the full amount
+at the till. **Who it was for** groups guest shares under **Guests** so the
+two views add up to the same amount. Guest repayments never count as income
+or spending.
 
 ---
 

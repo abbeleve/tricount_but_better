@@ -6,7 +6,7 @@ import uuid
 from decimal import Decimal
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, status
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import selectinload
 
 from ..catalog import (
@@ -22,6 +22,7 @@ from ..models import (
     Expense,
     ExpenseItem,
     ExpenseReaction,
+    ExpenseShare,
     ExpenseSource,
     Product,
     Receipt,
@@ -33,17 +34,27 @@ from ..models import (
 from ..notifications import deliver_push, notify_expense_created
 from ..schemas import (
     ExpenseCreate,
+    ExpenseGuestOut,
     ExpenseItemOut,
     ExpenseListOut,
     ExpenseOut,
     ExpenseUpdate,
+    GuestPaymentIn,
+    GuestShareOut,
     PriceChangeOut,
     ReactionIn,
     ReactionsOut,
     ShareIn,
     ShareOut,
 )
-from ..services import SplitError, apply_item_splits, apply_total_split, build_item_shares
+from ..services import (
+    Participant,
+    SplitError,
+    apply_item_splits,
+    apply_total_split,
+    assert_balanced,
+    build_item_shares,
+)
 from .products import price_changes
 
 router = APIRouter(prefix="/teams/{team_id}/expenses", tags=["expenses"])
@@ -87,7 +98,8 @@ def _serialise(
         created_at=expense.created_at,
         reactions=_reactions(expense, member_id) if member_id else ReactionsOut(),
         shares=[
-            ShareOut(user_id=s.user_id, amount=s.amount, weight=s.weight) for s in expense.shares
+            ExpenseGuestOut.model_validate(s) if s.guest_name else ShareOut.model_validate(s)
+            for s in expense.shares
         ],
         items=[
             ExpenseItemOut(
@@ -98,7 +110,7 @@ def _serialise(
                 total=item.total,
                 category_id=item.category_id,
                 shares=[
-                    ShareOut(user_id=s.user_id, amount=s.amount, weight=s.weight)
+                    GuestShareOut.model_validate(s) if s.guest_name else ShareOut.model_validate(s)
                     for s in item.shares
                 ],
                 product_id=item.product_id,
@@ -120,19 +132,19 @@ def _apply(
 ) -> None:
     """Validate a payload against team membership and write it onto ``expense``."""
     team = session.get(Team, team_id)
-    if team is not None and team.personal_owner_id is not None:
-        # Personal expenses always belong entirely to the authenticated owner,
-        # including lines read from a receipt or restored from an old draft.
-        shares = [ShareIn(user_id=team.personal_owner_id)]
-        payload = payload.model_copy(
-            update={
-                "payer_id": team.personal_owner_id,
-                "shares": shares,
-                "items": [item.model_copy(update={"shares": shares}) for item in payload.items],
-            }
-        )
-    if payload.payer_id not in member_ids:
+    owner = team.personal_owner_id if team else None
+    payer_id = owner or payload.payer_id
+    if payer_id not in member_ids:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "the payer is not in this team")
+
+    def weights(shares: list[ShareIn]) -> dict[Participant, Decimal]:
+        # Older personal drafts may contain stale member ids. Keep forcing every
+        # ordinary line to the owner. Guests can only split with that same owner.
+        if owner and all(s.guest_name is None for s in shares):
+            return {owner: Decimal(1)}
+        allowed = {owner} if owner else member_ids
+        _reject_outsiders({s.user_id for s in shares if s.user_id is not None}, allowed)
+        return {s.participant: s.weight for s in shares}
 
     referenced = {payload.category_id} | {i.category_id for i in payload.items}
     referenced.discard(None)
@@ -168,17 +180,16 @@ def _apply(
     expense.title = payload.title.strip()
     expense.note = payload.note
     expense.spent_at = payload.spent_at
-    expense.payer_id = payload.payer_id
+    expense.payer_id = payer_id
     expense.category_id = payload.category_id
     expense.shop_id = payload.shop_id
 
     try:
         if payload.split_mode is SplitMode.total:
-            _reject_outsiders({s.user_id for s in payload.shares}, member_ids)
             assert payload.total is not None  # guaranteed by the schema validator
             expense.total = payload.total
             expense.items = []
-            apply_total_split(expense, {s.user_id: Decimal(s.weight) for s in payload.shares})
+            apply_total_split(expense, weights(payload.shares))
         else:
             expense.items = [
                 ExpenseItem(
@@ -191,17 +202,12 @@ def _apply(
                     product_id=item.product_id if item.track else None,
                     on_sale=item.on_sale,
                     regular_unit_price=item.regular_unit_price,
-                    shares=build_item_shares(
-                        {
-                            s.user_id: Decimal(s.weight)
-                            for s in item.shares
-                            if _check(s.user_id, member_ids)
-                        }
-                    ),
+                    shares=build_item_shares(weights(item.shares)),
                 )
                 for index, item in enumerate(payload.items)
             ]
             apply_item_splits(expense)
+        assert_balanced(expense)
     except SplitError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
@@ -251,11 +257,6 @@ def track_prices(
     return price_changes(session, expense.team_id, pending)
 
 
-def _check(user_id: uuid.UUID, member_ids: set[uuid.UUID]) -> bool:
-    _reject_outsiders({user_id}, member_ids)
-    return True
-
-
 def _reject_outsiders(user_ids: set[uuid.UUID], member_ids: set[uuid.UUID]) -> None:
     if outsiders := user_ids - member_ids:
         raise HTTPException(
@@ -281,7 +282,20 @@ def list_expenses(
         filters.append(Expense.payer_id == payer_id)
     if q:
         pattern = f"%{q.strip()}%"
-        filters.append(or_(Expense.title.ilike(pattern), Expense.note.ilike(pattern)))
+        sqlite = session.get_bind().dialect.name == "sqlite"
+
+        def matches(column):
+            if sqlite:
+                return func.casefold(column).like(pattern.casefold())
+            return column.ilike(pattern)
+
+        filters.append(
+            or_(
+                matches(Expense.title),
+                matches(Expense.note),
+                Expense.shares.any(matches(ExpenseShare.guest_name)),
+            )
+        )
 
     total_count = session.scalar(select(func.count(Expense.id)).where(*filters)) or 0
     expenses = session.scalars(
@@ -289,7 +303,7 @@ def list_expenses(
         .where(*filters)
         .options(
             selectinload(Expense.shares),
-            selectinload(Expense.items),
+            selectinload(Expense.items).selectinload(ExpenseItem.shares),
             selectinload(Expense.reactions),
         )
         .order_by(Expense.spent_at.desc(), Expense.created_at.desc())
@@ -349,6 +363,32 @@ def get_expense(expense_id: uuid.UUID, membership: Membership, session: DbSessio
     return _serialise(_get(session, membership.team_id, expense_id), member_id=membership.id)
 
 
+@router.put("/{expense_id}/guests/{share_id}", status_code=status.HTTP_204_NO_CONTENT)
+def set_guest_payment(
+    expense_id: uuid.UUID,
+    share_id: uuid.UUID,
+    payload: GuestPaymentIn,
+    membership: Membership,
+    session: DbSession,
+) -> None:
+    """Mark a direct payment or undo it, without creating a team settlement."""
+    expense = _get(session, membership.team_id, expense_id, lock=True)
+    # A re-split replaces the share ids, so a stale click cannot pay a new debt.
+    changed = session.scalar(
+        update(ExpenseShare)
+        .where(
+            ExpenseShare.id == share_id,
+            ExpenseShare.expense_id == expense.id,
+            ExpenseShare.guest_name.is_not(None),
+        )
+        .values(guest_paid=payload.paid)
+        .returning(ExpenseShare.id)
+    )
+    if changed is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "guest share not found")
+    session.commit()
+
+
 @router.put("/{expense_id}/reaction", response_model=ReactionsOut)
 def set_reaction(
     expense_id: uuid.UUID,
@@ -388,6 +428,12 @@ def update_expense(
 ) -> ExpenseOut:
     expense = _get(session, team.id, expense_id, lock=True)
 
+    payer = expense.payer_id
+    payments = {
+        s.guest_name.casefold(): s.guest_paid
+        for s in expense.shares
+        if s.guest_name and s.guest_paid
+    }
     # Drop the old rows and flush the DELETEs before the new ones are inserted.
     # Without this the unit of work emits the INSERTs first and collides with
     # the (expense_id, user_id) unique constraint on a re-split.
@@ -396,6 +442,17 @@ def update_expense(
     session.flush()
 
     _apply(session, expense, payload, _member_ids(session, team.id), team.id)
+    # Keep the actual cash returned even if the purchase amount was corrected.
+    # Never silently transfer a payment to a different payer or drop it.
+    if payer == expense.payer_id:
+        for share in expense.shares:
+            if share.guest_name:
+                share.guest_paid = payments.pop(share.guest_name.casefold(), 0)
+    if payments:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Undo the guest payment before removing a paid guest or changing the payer.",
+        )
     session.flush()
     changes = track_prices(session, expense, payload)
     session.commit()

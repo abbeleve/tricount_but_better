@@ -14,12 +14,15 @@ from decimal import Decimal
 from .models import Expense, ExpenseShare, ItemShare, SplitMode
 from .money import MoneyError, split_amount
 
+# Names and UUIDs are distinct even if a guest types a UUID as their name.
+type Participant = uuid.UUID | str
+
 
 class SplitError(ValueError):
     """The requested split cannot be applied as given."""
 
 
-def apply_total_split(expense: Expense, weights: dict[uuid.UUID, Decimal]) -> None:
+def apply_total_split(expense: Expense, weights: dict[Participant, Decimal]) -> None:
     """Split the expense total across ``weights`` and replace its share rows."""
     if not weights:
         raise SplitError("an expense needs at least one participant")
@@ -30,8 +33,8 @@ def apply_total_split(expense: Expense, weights: dict[uuid.UUID, Decimal]) -> No
 
     expense.split_mode = SplitMode.total
     expense.shares = [
-        ExpenseShare(user_id=user_id, weight=weights[user_id], amount=amount)
-        for user_id, amount in amounts.items()
+        ExpenseShare(participant=key, position=i, weight=weights[key], amount=amount)
+        for i, (key, amount) in enumerate(amounts.items())
     ]
 
 
@@ -44,34 +47,37 @@ def apply_item_splits(expense: Expense) -> None:
     if not expense.items:
         raise SplitError("an itemised expense needs at least one line")
 
-    rollup: dict[uuid.UUID, int] = defaultdict(int)
+    rollup: dict[Participant, int] = defaultdict(int)
     for item in expense.items:
         if not item.shares:
             raise SplitError(f"nobody is assigned to '{item.name}'")
-        weights = {share.user_id: share.weight for share in item.shares}
+        weights = {share.participant: share.weight for share in item.shares}
         try:
             amounts = split_amount(item.total, weights)
         except MoneyError as exc:
             raise SplitError(f"'{item.name}': {exc}") from exc
         for share in item.shares:
-            share.amount = amounts[share.user_id]
-            rollup[share.user_id] += share.amount
+            share.amount = amounts[share.participant]
+            rollup[share.participant] += share.amount
 
     expense.split_mode = SplitMode.items
     expense.total = sum(item.total for item in expense.items)
     expense.shares = [
-        ExpenseShare(user_id=user_id, weight=None, amount=amount)
-        for user_id, amount in rollup.items()
+        ExpenseShare(participant=key, position=i, weight=None, amount=amount)
+        for i, (key, amount) in enumerate(rollup.items())
     ]
 
 
 def build_item_shares(
-    weights: dict[uuid.UUID, Decimal],
+    weights: dict[Participant, Decimal],
 ) -> list[ItemShare]:
     """Fresh, unpriced share rows for one line; amounts are filled by the rollup."""
     if not weights:
         raise SplitError("each line needs at least one participant")
-    return [ItemShare(user_id=user_id, weight=weight) for user_id, weight in weights.items()]
+    return [
+        ItemShare(participant=key, position=i, weight=weight)
+        for i, (key, weight) in enumerate(weights.items())
+    ]
 
 
 def assert_balanced(expense: Expense) -> None:

@@ -43,7 +43,13 @@ export function PeopleSpending({ team }: { team: TeamDetail }) {
   </div>;
   if (query.isError) return <Card><ErrorState message={t("Could not load spending.")} onRetry={() => query.refetch()} /></Card>;
 
-  const { currency, people } = query.data;
+  const { currency, guests } = query.data;
+  // Guest names are receipt-local. Only their combined consumption is a series.
+  const people = measure === "share" && guests.length
+    ? [...query.data.people, {
+        user_id: "guests", display_name: t("Guests"), is_member: false, paid: [], share: guests,
+      }]
+    : query.data.people;
   const recorded = people.flatMap((person) => [...person.paid, ...person.share])
     .map((day) => day.date).filter((date) => date <= today).sort();
   if (recorded.length === 0) return null;
@@ -77,7 +83,7 @@ export function PeopleSpending({ team }: { team: TeamDetail }) {
     teamId: team.id, currency,
     person: chosen ? { ids: chosen.ids, name: chosen.name, measure } : undefined,
   };
-  const members = new Map(people.map((person) => [person.user_id, person.is_member]));
+  const members = new Map(query.data.people.map((person) => [person.user_id, person.is_member]));
 
   const rows = [...lines].sort((a, b) => b.total - a.total);
   const teamTotal = rows.reduce((sum, row) => sum + row.total, 0);

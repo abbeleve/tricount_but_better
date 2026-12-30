@@ -81,10 +81,21 @@ export interface Budget {
   spending: DailySpending[];
 }
 
-export interface Share {
+export interface MemberShare {
   user_id: string;
   amount: number;
   weight: string | null;
+}
+
+export interface GuestShare {
+  guest_name: string;
+  amount: number;
+  weight: string | null;
+}
+
+export interface ExpenseGuest extends GuestShare {
+  id: string;
+  guest_paid: number;
 }
 
 export interface ExpenseItem {
@@ -94,7 +105,7 @@ export interface ExpenseItem {
   unit_price: number;
   total: number;
   category_id: string | null;
-  shares: Share[];
+  shares: (MemberShare | GuestShare)[];
   product_id: string | null;
   on_sale: boolean;
   regular_unit_price: number | null;
@@ -122,7 +133,7 @@ export interface Expense {
   source: ExpenseSource;
   receipt_id: string | null;
   created_at: string;
-  shares: Share[];
+  shares: (MemberShare | ExpenseGuest)[];
   items: ExpenseItem[];
   reactions: ReactionSummary;
   /** Only on a save: receipt prices that differ from a shop's saved price. */
@@ -158,6 +169,7 @@ export interface PersonSpending {
 export interface PeopleSpending {
   currency: string;
   people: PersonSpending[];
+  guests: DailySpending[];
 }
 
 export interface PlannedItem {
@@ -187,10 +199,24 @@ export interface Transfer {
   amount: number;
 }
 
+export interface GuestDebt {
+  id: string;
+  guest_name: string;
+  expense_id: string;
+  title: string;
+  spent_at: string;
+  payer_id: string;
+  payer_name: string;
+  guest_paid: number;
+  /** Positive when the guest owes the payer, negative for money owed back. */
+  outstanding: number;
+}
+
 export interface Balances {
   currency: string;
   balances: Balance[];
   transfers: Transfer[];
+  guest_debts: GuestDebt[];
   total_spend: number;
 }
 

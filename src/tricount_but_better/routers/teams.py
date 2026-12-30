@@ -24,6 +24,7 @@ from ..schemas import (
     BalanceOut,
     BalancesOut,
     CategoryTotalOut,
+    GuestDebtOut,
     MemberOut,
     MemberUpdate,
     SettlementCreate,
@@ -106,7 +107,7 @@ def create_team(payload: TeamCreate, user: CurrentUser, session: DbSession) -> T
 def list_teams(user: CurrentUser, session: DbSession) -> list[TeamOut]:
     """Every team the caller belongs to, each with their own net position.
 
-    The three aggregates below are per-team sums scoped to this user, so the
+    The aggregates below are per-team sums scoped to this user, so the
     response costs a fixed number of queries no matter how many teams there are.
     """
     teams = session.scalars(
@@ -129,8 +130,13 @@ def list_teams(user: CurrentUser, session: DbSession) -> list[TeamOut]:
     )
     paid = dict(
         session.execute(
-            select(Expense.team_id, func.sum(Expense.total))
-            .where(Expense.team_id.in_(team_ids), Expense.payer_id == user.id)
+            select(Expense.team_id, func.sum(ExpenseShare.amount))
+            .join(ExpenseShare, ExpenseShare.expense_id == Expense.id)
+            .where(
+                Expense.team_id.in_(team_ids),
+                Expense.payer_id == user.id,
+                ExpenseShare.user_id.is_not(None),
+            )
             .group_by(Expense.team_id)
         ).all()
     )
@@ -326,6 +332,28 @@ def get_balances(membership: Membership, team: TeamDep, session: DbSession) -> B
     total_spend = (
         session.scalar(select(func.sum(Expense.total)).where(Expense.team_id == team.id)) or 0
     )
+    guests = session.execute(
+        select(
+            ExpenseShare.id,
+            ExpenseShare.guest_name,
+            ExpenseShare.expense_id,
+            Expense.title,
+            Expense.spent_at,
+            Expense.payer_id,
+            User.display_name.label("payer_name"),
+            ExpenseShare.guest_paid,
+            (ExpenseShare.amount - ExpenseShare.guest_paid).label("outstanding"),
+        )
+        .select_from(ExpenseShare)
+        .join(Expense, Expense.id == ExpenseShare.expense_id)
+        .join(User, User.id == Expense.payer_id)
+        .where(
+            Expense.team_id == team.id,
+            ExpenseShare.guest_name.is_not(None),
+            ExpenseShare.amount != ExpenseShare.guest_paid,
+        )
+        .order_by(Expense.spent_at.desc(), Expense.created_at.desc(), ExpenseShare.position)
+    ).mappings()
 
     return BalancesOut(
         currency=team.currency,
@@ -345,6 +373,7 @@ def get_balances(membership: Membership, team: TeamDep, session: DbSession) -> B
             )
             for t in simplify_debts({u: n for u, n in net.items() if u in names})
         ],
+        guest_debts=[GuestDebtOut.model_validate(row) for row in guests],
         total_spend=total_spend,
     )
 

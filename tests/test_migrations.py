@@ -231,3 +231,49 @@ def test_personal_ledger_migration_preserves_existing_teams_and_expenses(tmp_pat
     with pytest.raises(subprocess.CalledProcessError) as error:
         _alembic(database, "downgrade", "7329f5bb3220")
     assert b"Remove personal ledgers" in error.value.stderr
+
+
+def test_guest_migration_preserves_original_shares_and_checks_participants(tmp_path):
+    database = tmp_path / "guests.db"
+    previous = "98c76dab140f"
+    _alembic(database, "upgrade", previous)
+    user, receipt, line = _id(), _id(), _id()
+    rows = (("expense", receipt), ("item", line))
+    with sqlite3.connect(database) as db:
+        for kind, parent in rows:
+            db.execute(
+                f"INSERT INTO {kind}_shares (id, {kind}_id, user_id, weight, amount)"
+                " VALUES (?, ?, ?, 1.5, 751)",
+                (_id(), parent, user),
+            )
+    _alembic(database, "upgrade", "head")
+    with sqlite3.connect(database) as db:
+        for kind, parent in rows:
+            assert db.execute(
+                f"SELECT user_id, weight, amount, guest_name FROM {kind}_shares"
+            ).fetchall() == [(user, 1.5, 751, None)]
+            add = (
+                f"INSERT INTO {kind}_shares (id, {kind}_id, user_id, guest_name, weight, amount)"
+                " VALUES (?, ?, ?, ?, 1, 200)"
+            )
+            for both_or_neither in [(_id(), "Alex"), (None, None)]:
+                with pytest.raises(sqlite3.IntegrityError):
+                    db.execute(add, (_id(), parent, *both_or_neither))
+            db.execute(add, (_id(), parent, None, "Alex"))
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute(add, (_id(), parent, None, "Alex"))
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("UPDATE expense_shares SET guest_paid = 10 WHERE user_id IS NOT NULL")
+
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        _alembic(database, "downgrade", previous)
+    assert b"Remove expense guests" in error.value.stderr
+    with sqlite3.connect(database) as db:
+        for kind, _ in rows:
+            db.execute(f"DELETE FROM {kind}_shares WHERE guest_name IS NOT NULL")
+    _alembic(database, "downgrade", previous)
+    with sqlite3.connect(database) as db:
+        for kind, _ in rows:
+            assert db.execute(f"SELECT user_id, amount FROM {kind}_shares").fetchall() == [
+                (user, 751)
+            ]

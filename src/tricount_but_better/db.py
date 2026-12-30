@@ -52,6 +52,11 @@ if _is_sqlite:
         every ``ON DELETE CASCADE`` in the schema -- deleting a team would leave
         orphaned expenses behind. WAL lets reads continue during a write.
         """
+        # SQLite's built-in lower() only handles ASCII. A guest called Дима
+        # must also be found when searching for дима.
+        dbapi_connection.create_function(
+            "casefold", 1, lambda text: text.casefold() if text else text, deterministic=True
+        )
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.execute("PRAGMA journal_mode=WAL")

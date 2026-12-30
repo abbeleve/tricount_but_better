@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { SharedExpenseRow } from "./ExpenseReactions";
+import { GuestBalance, GuestDebts } from "./GuestDebts";
 import { useExpenseTaps } from "../hooks/useExpenseTaps";
 import { Card, Chip, EmptyState, ErrorState, Input, Money, ROW_PRESS, Skeleton, cx } from "./ui";
 import { useCategories, useExpenses, usePlans, useShops } from "../hooks/queries";
@@ -114,6 +115,7 @@ export function ExpensesTab({ team }: { team: TeamDetail }) {
   return (
     <div className="flex flex-col gap-4">
       <Drafts team={team} />
+      {team.is_personal && <GuestDebts team={team} />}
       <section>
         <div className="mb-2 flex items-center justify-between gap-3 px-1">
           <div>
@@ -193,7 +195,8 @@ export function ExpensesTab({ team }: { team: TeamDetail }) {
             <h3 className="mb-2 px-1 text-[12px] font-medium text-subtle">{formatDate(date, language)}</h3>
             <Card className="divide-y divide-line overflow-hidden">
               {group.map((expense) => {
-                const myShare = expense.shares.find((s) => s.user_id === user?.id)?.amount ?? 0;
+                const myShare = expense.shares.find((s) => "user_id" in s && s.user_id === user?.id)?.amount ?? 0;
+                const guests = expense.shares.filter((s) => "guest_name" in s);
                 const iPaid = expense.payer_id === user?.id;
                 const emoji = emojiOf(expense.category_id);
                 const to = `/teams/${team.id}/expenses/${expense.id}`;
@@ -222,8 +225,8 @@ export function ExpensesTab({ team }: { team: TeamDetail }) {
                         )}
                         {expense.source === "receipt" && <Chip>{t("scanned")}</Chip>}
                       </p>
-                      {!team.is_personal && <p className="shrink-0 text-right text-[12px] text-muted">
-                        {myShare === 0 ? (
+                      {(!team.is_personal || guests.length > 0) && <p className="shrink-0 text-right text-[12px] text-muted">
+                        {myShare === 0 && !guests.length ? (
                           t("you are not on this one")
                         ) : (
                           <>
@@ -233,6 +236,10 @@ export function ExpensesTab({ team }: { team: TeamDetail }) {
                         )}
                       </p>}
                     </div>
+                    {guests.map((guest) => (
+                      <GuestBalance key={guest.id} name={guest.guest_name} amount={guest.amount}
+                        paid={guest.guest_paid} mine={iPaid} currency={expense.currency} />
+                    ))}
                   </>
                 );
                 return team.is_personal ? (
