@@ -1,4 +1,4 @@
-"""Spending includes shared expenses and only the viewer's personal purchases."""
+"""Shared and private spending reconcile independently in every view."""
 
 import uuid
 from datetime import date
@@ -178,15 +178,53 @@ def test_spending_details_keep_private_links_and_categories_private(client, team
         f"{path}/categories", json={"name": "Private test"}, headers=alice.headers
     ).json()
     purchase = _add(client, ledger, alice, category_id=category["id"])
-    row = _details(client, team, alice, "expenses")[0]
+    row = _details(client, ledger, alice, "expenses")[0]
     assert row["team_id"] == ledger and row["id"] == purchase["id"]
-    group = _details(client, team, alice, "categories")[0]
+    group = _details(client, ledger, alice, "categories")[0]
     assert group["personal"] and group["name"] == "Private test"
     for kind in ("categories", "expenses"):
+        assert not _details(client, team, alice, kind)
+        assert not _details(client, team, alice, kind, person=alice.id, measure="paid")
         assert not _details(client, team, bob, kind, person=alice.id)
         params = {"start": "2026-10-01", "end": "2026-10-02"}
         response = client.get(f"{path}/spending/{kind}", params=params, headers=bob.headers)
         assert response.status_code == 404
+
+
+def test_same_day_guest_receipts_reconcile_in_each_ledger(client, team, alice, bob):
+    private = _personal(client, team, alice)
+    receipts = {}
+    for ledger, amount in ((team, 301), (private, 405)):
+        receipts[ledger] = _add(
+            client,
+            ledger,
+            alice,
+            total=amount,
+            title="Dinner",
+            shares=[{"user_id": alice.id}, {"guest_name": "Алексей"}],
+        )
+    for ledger, receipt in receipts.items():
+        total = receipt["total"]
+        guest_share = total // 2
+        assert _people(client, ledger, alice)["guests"] == [
+            {"date": "2026-10-01", "total": guest_share, "expense_count": 1}
+        ]
+        for filters, expected in (
+            ({}, total),
+            ({"person": alice.id, "measure": "paid"}, total),
+            ({"person": alice.id}, total - guest_share),
+            ({"person": "guests"}, guest_share),
+            ({"person": [alice.id, "guests"]}, total),
+        ):
+            (group,) = _details(client, ledger, alice, "categories", **filters)
+            assert group["personal"] is (ledger == private)
+            (link,) = _details(client, ledger, alice, "expenses", category="none", **filters)
+            assert link["team_id"] == ledger
+            assert link["id"] == receipt["id"]
+            assert group["total"] == link["total"] == expected
+
+    assert _people(client, team, alice) == _people(client, team, bob)
+    assert _details(client, team, bob, "expenses") == _details(client, team, alice, "expenses")
 
 
 def test_spending_updates_after_edit_and_delete(client, team, alice):
@@ -215,7 +253,7 @@ def test_spending_updates_after_edit_and_delete(client, team, alice):
     assert _spending(client, team, alice)["days"] == []
 
 
-def test_spending_combines_shared_and_only_the_viewers_own_personal_purchases(
+def test_spending_separates_shared_purchases_and_each_private_ledger(
     client, team, alice, bob, carol
 ):
     _add(client, team, alice, total=300)
@@ -238,15 +276,9 @@ def test_spending_combines_shared_and_only_the_viewers_own_personal_purchases(
     other = client.post("/api/teams", json={"name": "Other"}, headers=alice.headers).json()["id"]
     _add(client, _personal(client, other, alice), alice, total=9999)
 
-    assert _spending(client, team, alice)["days"] == [
-        {"date": "2026-10-01", "total": 350, "expense_count": 2},
-        {"date": "2026-10-02", "total": -10, "expense_count": 1},
-    ]
-    assert _spending(client, team, bob)["days"] == [
-        {"date": "2026-10-01", "total": 370, "expense_count": 2},
-    ]
     expected_shared = [{"date": "2026-10-01", "total": 300, "expense_count": 1}]
-    assert _spending(client, team, carol)["days"] == expected_shared
+    for viewer in (alice, bob, carol):
+        assert _spending(client, team, viewer)["days"] == expected_shared
     # A query parameter cannot select another member's private contribution.
     assert (
         client.get(f"/api/teams/{team}/spending?user_id={alice.id}", headers=carol.headers).json()[
@@ -254,10 +286,13 @@ def test_spending_combines_shared_and_only_the_viewers_own_personal_purchases(
         ]
         == expected_shared
     )
-    # The legacy private endpoint still counts each private purchase only once.
+    # Each private endpoint counts just its own receipts, once per purchase.
     assert _spending(client, alice_ledger, alice)["days"] == [
         {"date": "2026-10-01", "total": 50, "expense_count": 1},
         {"date": "2026-10-02", "total": -10, "expense_count": 1},
+    ]
+    assert _spending(client, bob_ledger, bob)["days"] == [
+        {"date": "2026-10-01", "total": 70, "expense_count": 1},
     ]
     assert (
         client.get(f"/api/teams/{team}/balances", headers=alice.headers).json()["total_spend"]
@@ -268,12 +303,14 @@ def test_spending_combines_shared_and_only_the_viewers_own_personal_purchases(
     )
 
 
-def test_main_spending_follows_personal_edits_and_deletions(client, team, alice, bob):
+def test_personal_edits_and_deletions_only_affect_private_statistics(client, team, alice, bob):
     _add(client, team, bob, total=100)
+    original = _spending(client, team, bob)
     ledger = _personal(client, team, alice)
     expense = _add(client, ledger, alice, total=25)
-    assert _spending(client, team, alice)["days"] == [
-        {"date": "2026-10-01", "total": 125, "expense_count": 2},
+    assert _spending(client, team, alice) == original
+    assert _spending(client, ledger, alice)["days"] == [
+        {"date": "2026-10-01", "total": 25, "expense_count": 1},
     ]
     endpoint = f"/api/teams/{ledger}/expenses/{expense['id']}"
     response = client.put(
@@ -288,12 +325,13 @@ def test_main_spending_follows_personal_edits_and_deletions(client, team, alice,
         },
     )
     assert response.status_code == 200, response.text
-    assert _spending(client, team, alice)["days"] == [
-        {"date": "2026-10-01", "total": 100, "expense_count": 1},
+    assert _spending(client, team, alice) == original
+    assert _spending(client, ledger, alice)["days"] == [
         {"date": "2026-10-02", "total": 75, "expense_count": 1},
     ]
     assert client.delete(endpoint, headers=alice.headers).status_code == 204
-    assert _spending(client, team, alice) == _spending(client, team, bob)
+    assert not _spending(client, ledger, alice)["days"]
+    assert _spending(client, team, alice) == original
 
 
 def _people(client, team, actor):
@@ -306,7 +344,7 @@ def _days(person, measure):
     return {day["date"]: (day["total"], day["expense_count"]) for day in person[measure]}
 
 
-def test_people_spending_adds_personal_amounts_only_for_the_viewer(client, team, alice, bob, carol):
+def test_people_spending_uses_only_the_chosen_ledger(client, team, alice, bob, carol):
     _add(
         client,
         team,
@@ -314,16 +352,20 @@ def test_people_spending_adds_personal_amounts_only_for_the_viewer(client, team,
         total=300,
         shares=[{"user_id": person.id} for person in (alice, bob, carol)],
     )
-    _add(client, _personal(client, team, alice), alice, total=50)
-    _add(client, _personal(client, team, bob), bob, total=70)
-    for viewer, private_amount in ((alice, 50), (bob, 70), (carol, 0)):
+    for actor, amount in ((alice, 50), (bob, 70)):
+        ledger = _personal(client, team, actor)
+        _add(client, ledger, actor, total=amount)
+        (owner,) = _people(client, ledger, actor)["people"]
+        assert owner["user_id"] == actor.id
+        assert owner["paid"] == owner["share"] == _spending(client, ledger, actor)["days"]
+        assert _days(owner, "paid") == {"2026-10-01": (amount, 1)}
+    for viewer in (alice, bob, carol):
         people = _people(client, team, viewer)["people"]
         assert len(people) == 3
         for person in people:
-            own_private = private_amount if person["user_id"] == viewer.id else 0
-            expected_paid = (300 if person["user_id"] == alice.id else 0) + own_private
+            expected_paid = 300 if person["user_id"] == alice.id else 0
             assert sum(day["total"] for day in person["paid"]) == expected_paid
-            assert sum(day["total"] for day in person["share"]) == 100 + own_private
+            assert sum(day["total"] for day in person["share"]) == 100
         total = _spending(client, team, viewer)["days"][0]["total"]
         for measure in ("paid", "share"):
             assert sum(day["total"] for person in people for day in person[measure]) == total

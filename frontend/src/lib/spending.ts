@@ -1,4 +1,4 @@
-import type { Budget, BudgetTotals, DailySpending, PersonSpending } from "./types";
+import type { Budget, BudgetTotals, DailySpending, PeopleSpending, PersonSpending } from "./types";
 
 export type SpendingPeriod = "week" | "month" | "year";
 export const SPENDING_PERIODS: SpendingPeriod[] = ["week", "month", "year"];
@@ -91,6 +91,7 @@ export const SPENDING_MEASURES: SpendingMeasure[] = ["share", "paid"];
 export interface SpendingScope {
   teamId: string;
   currency: string;
+  personal: boolean;
   person?: { ids: string[]; name: string; measure: SpendingMeasure };
 }
 
@@ -177,3 +178,29 @@ export function personSeries(people: PersonSpending[], measure: SpendingMeasure,
     days: rest.flatMap((person) => person.days),
   }];
 }
+
+/** Guests consume part of a receipt but never pay at the till. Keep an
+ * individual selectable even if the chart groups them with other people. */
+export function spendingPeople(
+  data: PeopleSpending, measure: SpendingMeasure, selected: string,
+  names: { guests: string; others: string },
+) {
+  const people = measure === "share" && data.guests.length
+    ? [...data.people, {
+        user_id: "guests", display_name: names.guests, is_member: false, paid: [], share: data.guests,
+      }]
+    : data.people;
+  const lines = personSeries(people, measure).map((series, index) => ({
+    ...series,
+    name: series.id === "others" ? names.others : series.name,
+    color: series.id === "others" ? "var(--chart-bar)" : `var(--chart-person-${index + 1})`,
+  }));
+  const others = lines.find((line) => line.id === "others");
+  const individual = others && people.find((p) => p.user_id === selected && others.ids.includes(selected));
+  const chosen = individual
+    ? { ...personSeries([individual], measure)[0], color: others.color }
+    : lines.find((line) => line.id === selected);
+  return { people, lines, others, chosen };
+}
+
+export type SpendingPeople = ReturnType<typeof spendingPeople>;

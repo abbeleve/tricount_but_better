@@ -58,7 +58,7 @@ export function ProductEquivalent({ teamId, currency, rows }: {
         <Select aria-label={t("By category")} value={selected ? category : "all"} onChange={(e) => setCategory(e.target.value)}>
           <option value="all">{t("All categories")}</option>
           {rows.map((r) => <option key={r.category_id ?? "none"} value={r.category_id ?? "none"}>
-            {r.emoji} {r.category_id ? r.name : t("No category")}{r.personal && ` · ${t("Personal expenses")}`}
+            {r.emoji} {r.category_id ? r.name : t("No category")}
           </option>)}
         </Select>
         <Select aria-label={t("Product")} value={own ? "custom" : product?.id ?? ""} onChange={(e) => setChoice(e.target.value)}>
@@ -76,7 +76,7 @@ export function ProductEquivalent({ teamId, currency, rows }: {
             value={price} onChange={(e) => setPrice(e.target.value)} />
         </>}
       </div>
-      <p className="mt-2 text-xs text-muted">{t("Uses the lowest current price in the group. Custom prices are not saved.")}</p>
+      <p className="mt-2 text-xs text-muted">{t("Uses the lowest price in this catalog. Custom prices are not saved.")}</p>
     </details>
   </div>;
 }

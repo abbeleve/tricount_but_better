@@ -1,4 +1,8 @@
-"""Compact spending history, independent of expense-list pagination."""
+"""Spending for one authorised ledger, independent of expense-list pagination.
+
+The shared team and each private ledger have separate ids. Use that same id
+for totals, people, categories and receipts so every drill-down reconciles.
+"""
 
 import uuid
 from collections import defaultdict
@@ -9,8 +13,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.sql.selectable import Subquery
 
-from ..deps import CurrentUser, DbSession, TeamDep
-from ..models import Category, Expense, ExpenseItem, ExpenseShare, ItemShare, Team, TeamMember, User
+from ..deps import DbSession, TeamDep
+from ..models import Category, Expense, ExpenseItem, ExpenseShare, ItemShare, TeamMember, User
 from ..schemas import (
     DailySpendingOut,
     PeopleSpendingOut,
@@ -23,16 +27,8 @@ from ..schemas import (
 router = APIRouter(prefix="/teams/{team_id}/spending", tags=["spending"])
 
 
-def _visible_team_ids(team_id: uuid.UUID, user_id: uuid.UUID):
-    """Shared purchases plus this viewer's personal ledger, never anybody else's."""
-    return select(Team.id).where(
-        (Team.id == team_id)
-        | ((Team.parent_team_id == team_id) & (Team.personal_owner_id == user_id))
-    )
-
-
 @router.get("", response_model=SpendingOut)
-def spending(team: TeamDep, user: CurrentUser, session: DbSession) -> SpendingOut:
+def spending(team: TeamDep, session: DbSession) -> SpendingOut:
     """Sum each expense once, without joins to its items or participant shares.
 
     Calendar boundaries belong to the client: spent_at is a purchase date,
@@ -41,7 +37,7 @@ def spending(team: TeamDep, user: CurrentUser, session: DbSession) -> SpendingOu
     """
     rows = session.execute(
         select(Expense.spent_at, func.sum(Expense.total), func.count(Expense.id))
-        .where(Expense.team_id.in_(_visible_team_ids(team.id, user.id)))
+        .where(Expense.team_id == team.id)
         .group_by(Expense.spent_at)
         .order_by(Expense.spent_at)
     ).all()
@@ -56,7 +52,6 @@ def spending(team: TeamDep, user: CurrentUser, session: DbSession) -> SpendingOu
 
 def _spending_lines(
     team: TeamDep,
-    user: CurrentUser,
     start: date,
     end: date,
     person: Annotated[list[uuid.UUID | Literal["guests"]] | None, Query()] = None,
@@ -82,7 +77,7 @@ def _spending_lines(
         .select_from(Expense)
         .outerjoin(ExpenseItem, ExpenseItem.expense_id == Expense.id)
         .where(
-            Expense.team_id.in_(_visible_team_ids(team.id, user.id)),
+            Expense.team_id == team.id,
             Expense.spent_at >= start,
             Expense.spent_at < end,
         )
@@ -115,10 +110,10 @@ def spending_categories(
 ) -> list[SpendingCategoryOut]:
     total = func.sum(lines.c.amount)
     rows = session.execute(
-        select(lines.c.category_id, Category.name, Category.emoji, Category.team_id, total)
+        select(lines.c.category_id, Category.name, Category.emoji, total)
         .select_from(lines)
         .outerjoin(Category, Category.id == lines.c.category_id)
-        .group_by(lines.c.category_id, Category.name, Category.emoji, Category.team_id)
+        .group_by(lines.c.category_id, Category.name, Category.emoji)
         .order_by(total.desc(), Category.name)
     )
     return [
@@ -126,10 +121,10 @@ def spending_categories(
             category_id=category_id,
             name=name or "",
             emoji=emoji or "",
-            personal=ledger is not None and ledger != team.id,
+            personal=team.personal_owner_id is not None,
             total=amount,
         )
-        for category_id, name, emoji, ledger, amount in rows
+        for category_id, name, emoji, amount in rows
     ]
 
 
@@ -169,7 +164,7 @@ def _by_person(
 
 
 @router.get("/people", response_model=PeopleSpendingOut)
-def people_spending(team: TeamDep, user: CurrentUser, session: DbSession) -> PeopleSpendingOut:
+def people_spending(team: TeamDep, session: DbSession) -> PeopleSpendingOut:
     """The same daily history, per person: who paid, and whose share it was.
 
     Current members come first, in the order they joined, so a person keeps
@@ -177,13 +172,12 @@ def people_spending(team: TeamDep, user: CurrentUser, session: DbSession) -> Peo
     but still has expenses on the books follows, so the parts always add up
     to the team's spending.
     """
-    team_ids = _visible_team_ids(team.id, user.id)
     paid = _by_person(
         session.execute(
             select(
                 Expense.payer_id, Expense.spent_at, func.sum(Expense.total), func.count(Expense.id)
             )
-            .where(Expense.team_id.in_(team_ids))
+            .where(Expense.team_id == team.id)
             .group_by(Expense.payer_id, Expense.spent_at)
             .order_by(Expense.spent_at)
         ).all()
@@ -197,7 +191,7 @@ def people_spending(team: TeamDep, user: CurrentUser, session: DbSession) -> Peo
                 func.count(ExpenseShare.id),
             )
             .join(Expense, Expense.id == ExpenseShare.expense_id)
-            .where(Expense.team_id.in_(team_ids), ExpenseShare.user_id.is_not(None))
+            .where(Expense.team_id == team.id, ExpenseShare.user_id.is_not(None))
             .group_by(ExpenseShare.user_id, Expense.spent_at)
             .order_by(Expense.spent_at)
         ).all()
@@ -211,7 +205,7 @@ def people_spending(team: TeamDep, user: CurrentUser, session: DbSession) -> Peo
             func.count(Expense.id.distinct()),
         )
         .join(Expense, Expense.id == ExpenseShare.expense_id)
-        .where(Expense.team_id.in_(team_ids), ExpenseShare.guest_name.is_not(None))
+        .where(Expense.team_id == team.id, ExpenseShare.guest_name.is_not(None))
         .group_by(Expense.spent_at)
         .order_by(Expense.spent_at)
     )

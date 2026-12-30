@@ -30,6 +30,12 @@ type TabId = (typeof TABS)[number]["id"];
 
 const BACK = { to: "/", label: "All teams" };
 
+function PlusIcon() {
+  return <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+    <path d="M8 3v10M3 8h10" />
+  </svg>;
+}
+
 /**
  * One indicator that slides between tabs, so switching reads as moving along
  * the strip rather than one underline vanishing and another appearing. It is
@@ -97,7 +103,8 @@ export default function TeamDetailPage() {
   const team = useTeam(teamId);
 
   const active = (TABS.find((t) => t.id === params.get("tab"))?.id ?? (team.data?.is_personal ? "expenses" : "balances")) as TabId;
-  const personal = active === "expenses" && params.get("scope") === "personal";
+  const scoped = active === "expenses" || active === "spending";
+  const personal = scoped && params.get("scope") === "personal";
   const personalTeam = usePersonalTeam(teamId, personal && team.data?.is_personal === false);
 
   if (team.isPending) {
@@ -131,12 +138,14 @@ export default function TeamDetailPage() {
   }
 
   if (team.data.parent_team_id && (active === "spending" || active === "budget")) {
-    return <Navigate to={`/teams/${team.data.parent_team_id}?tab=${active}`} replace />;
+    const target = active === "spending" ? "spending&scope=personal" : "budget";
+    return <Navigate to={`/teams/${team.data.parent_team_id}?tab=${target}`} replace />;
   }
 
   const expenseTeam = personal ? personalTeam.data : team.data;
   const addPath = expenseTeam && active !== "budget" ? `/teams/${expenseTeam.id}/expenses/new` : null;
   const addLabel = t(personal || team.data.is_personal ? "Add personal expense" : "Add expense");
+  const chartOpen = active === "spending";
   const back = team.data.is_personal
     ? { to: expensesPath(team.data), label: t("Personal expenses") }
     : { ...BACK, label: t(BACK.label) };
@@ -149,13 +158,16 @@ export default function TeamDetailPage() {
         action={
           addPath && <Link
             to={addPath}
+            aria-label={addLabel}
             className={cx(
-              "hidden h-10 items-center rounded-button bg-ink px-4 text-sm font-medium",
+              "items-center justify-center bg-ink text-sm font-medium sm:h-10 sm:rounded-button sm:px-4",
+              chartOpen ? "inline-flex size-11 rounded-full sm:w-auto" : "hidden",
               "text-ink-text hover:bg-ink-hover sm:inline-flex",
               PRESS,
             )}
           >
-            {addLabel}
+            {chartOpen && <span className="sm:hidden"><PlusIcon /></span>}
+            <span className="hidden sm:inline">{addLabel}</span>
           </Link>
         }
       />
@@ -163,29 +175,32 @@ export default function TeamDetailPage() {
       <Tabs
         active={active}
         personal={team.data.is_personal}
-        onSelect={(id) => setParams(id === "balances" ? {} : { tab: id }, { replace: true })}
+        onSelect={(id) => {
+          if (id !== active) setParams(id === "balances" ? {} : { tab: id }, { replace: true });
+        }}
       />
 
       {active === "balances" && <BalancesTab team={team.data} />}
-      {active === "expenses" && (
+      {scoped && (
         <div className="flex flex-col gap-4">
           <div role="group" aria-label={t("Expense type")} className="grid grid-cols-2 rounded-segment bg-surface-2 p-1">
             {(["shared", "personal"] as const).map((scope) => (
               <button key={scope} type="button" aria-pressed={personal === (scope === "personal")}
-                onClick={() => setParams({ tab: "expenses", ...(scope === "personal" ? { scope } : {}) }, { replace: true })}
+                onClick={() => setParams({ tab: active, ...(scope === "personal" ? { scope } : {}) }, { replace: true })}
                 className={cx("min-h-11 rounded-segment-option px-2 py-2 text-sm transition-colors",
                   personal === (scope === "personal") ? "bg-raised font-medium text-body shadow-raised" : "text-muted hover:text-body")}>
                 {t(scope === "personal" ? "Personal expenses" : "Shared expenses")}
               </button>
             ))}
           </div>
-          {personal && <p className="px-1 text-[13px] text-muted">{t("Only you can see these expenses. No notifications are sent, and team balances stay unchanged.")}</p>}
+          {active === "expenses" && personal && <p className="px-1 text-[13px] text-muted">{t("Only you can see these expenses. No notifications are sent, and team balances stay unchanged.")}</p>}
           {personal && personalTeam.isPending && <Card className="p-5"><Skeleton className="h-48 w-full" /></Card>}
           {personal && personalTeam.isError && <Card><ErrorState message={t("Could not load personal expenses.")} onRetry={() => personalTeam.refetch()} /></Card>}
-          {expenseTeam && <ExpensesTab key={expenseTeam.id} team={expenseTeam} />}
+          {active === "spending"
+            ? <SpendingTab key={teamId} team={expenseTeam} />
+            : expenseTeam && <ExpensesTab key={expenseTeam.id} team={expenseTeam} />}
         </div>
       )}
-      {active === "spending" && <SpendingTab team={team.data} />}
       {active === "budget" && <BudgetTab key={teamId} team={team.data} />}
       {active === "prices" && (
         <Suspense fallback={<Card className="p-5"><Skeleton className="h-48 w-full" /></Card>}>
@@ -195,8 +210,8 @@ export default function TeamDetailPage() {
       {active === "people" && <PeopleTab team={team.data} />}
       {active === "categories" && <CategoriesTab teamId={teamId} />}
 
-      {/* Phone: the primary action stays reachable with a thumb, above the home indicator. */}
-      {addPath && <Link
+      {/* Keep the floating action away from touch targets on charts. */}
+      {addPath && !chartOpen && <Link
         to={addPath}
         className={cx(
           "fixed z-30 flex h-13 items-center gap-2 rounded-full px-5 sm:hidden",
@@ -205,9 +220,7 @@ export default function TeamDetailPage() {
           PRESS,
         )}
       >
-        <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-          <path d="M8 3v10M3 8h10" />
-        </svg>
+        <PlusIcon />
         {addLabel}
       </Link>}
     </AppShell>

@@ -165,10 +165,11 @@ export function useIncomeActions(ledger: TeamDetail) {
   return { save, remove };
 }
 
-export const usePeopleSpending = (teamId: string) =>
+export const usePeopleSpending = (teamId: string, enabled: boolean) =>
   useQuery({
     queryKey: keys.peopleSpending(teamId),
     queryFn: ({ signal }) => api<PeopleSpending>(`/teams/${teamId}/spending/people`, { signal }),
+    enabled,
   });
 
 export const useExpense = (teamId: string, expenseId: string | undefined) =>
@@ -209,10 +210,8 @@ export function useTeamInvalidation(teamId: string) {
   return () => {
     client.invalidateQueries({ queryKey: ["team", teamId] });
     const parentId = client.getQueryData<TeamDetail>(keys.team(teamId))?.parent_team_id;
-    if (parentId) {
-      client.invalidateQueries({ queryKey: keys.spending(parentId) });
-      client.invalidateQueries({ queryKey: keys.budget(parentId) });
-    }
+    // The budget combines both ledgers. Spending queries are ledger-specific.
+    if (parentId) client.invalidateQueries({ queryKey: keys.budget(parentId) });
     client.invalidateQueries({ queryKey: keys.teams });
   };
 }

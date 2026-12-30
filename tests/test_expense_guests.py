@@ -232,7 +232,8 @@ def test_private_plan_with_guest_stays_private_and_a_guest_can_have_an_entire_li
     assert expense["payer_id"] == bob.id
     assert _get(client, ledger, bob, "balances")["guest_debts"][0]["outstanding"] == 550
     assert _get(client, ledger, bob, f"budget?month={DAY}")["month"]["spent"] == 51
-    assert _get(client, team, bob, "spending/people")["guests"][0]["total"] == 550
+    assert _get(client, ledger, bob, "spending/people")["guests"][0]["total"] == 550
+    assert _get(client, team, bob, "spending/people")["guests"] == []
     assert _get(client, team, alice, "spending/people")["guests"] == []
     assert _get(client, team, alice, "balances")["guest_debts"] == []
     assert client.get("/api/notifications", headers=alice.headers).json()["items"] == []
@@ -242,6 +243,7 @@ def test_private_plan_with_guest_stays_private_and_a_guest_can_have_an_entire_li
     assert client.delete(f"{base}/expenses/{expense['id']}", headers=bob.headers).status_code == 204
     assert session.scalar(select(func.count(ExpenseShare.id))) == 0
     assert session.scalar(select(func.count(ItemShare.id))) == 0
+    assert _get(client, ledger, bob, "spending/people")["guests"] == []
     assert _get(client, team, bob, "spending/people")["guests"] == []
     assert (
         client.post(f"{base}/expenses", json=_body(alice), headers=bob.headers).status_code == 422

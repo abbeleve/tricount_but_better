@@ -166,7 +166,8 @@ def test_personal_purchases_leave_other_members_views_and_notifications_unchange
         json=_body(bob),
     )
     assert completed.status_code == 201, completed.text
-    assert client.get(f"/api/teams/{team}/spending", headers=bob.headers).json()["days"] == [
+    assert not client.get(f"/api/teams/{team}/spending", headers=bob.headers).json()["days"]
+    assert client.get(f"/api/teams/{personal}/spending", headers=bob.headers).json()["days"] == [
         {"date": "2026-11-08", "total": 24690, "expense_count": 2}
     ]
     for actor in (alice, bob, carol):

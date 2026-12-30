@@ -6,7 +6,7 @@ import ts from "typescript";
 // Exercise the pure calendar helpers without adding a second TS runtime.
 const source = await readFile(new URL("../src/lib/spending.ts", import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } });
-const { addDays, periodStart, shiftPeriod, sumSpending, periodBuckets, historyBuckets, spendingChange, chartDomain, personSeries, spendingParams, budgetDays, budgetCoinCount, expenseAnchor, expensePosition } =
+const { addDays, periodStart, shiftPeriod, sumSpending, periodBuckets, historyBuckets, spendingChange, chartDomain, personSeries, spendingPeople, spendingParams, budgetDays, budgetCoinCount, expenseAnchor, expensePosition } =
   await import(`data:text/javascript;base64,${Buffer.from(outputText).toString("base64")}`);
 const day = (date, total, expense_count = 1) => ({ date, total, expense_count });
 
@@ -102,6 +102,50 @@ test("Each person keeps their place and hue; past the last hue everyone else is 
   assert.deepEqual(folded.map((s) => s.id), ["a", "b", "others"]);
   assert.equal(sumSpending(folded[2].days, "2026-10-01", "2026-10-02", "2026-10-13").total, 30);
   assert.equal(personSeries(crowd.slice(0, 3), "paid", 3).length, 3);
+});
+
+test("The same chart switches between people and measures within one ledger, keeping guests separate", () => {
+  const date = "2026-10-01";
+  const names = { guests: "Гости", others: "Остальные" };
+  const me = { user_id: "me", display_name: "Маша", is_member: true };
+  const group = {
+    people: [
+      { ...me, share: [day(date, 101)], paid: [day(date, 301)] },
+      { ...me, user_id: "other", display_name: "Витя", share: [day(date, 100)], paid: [] },
+    ],
+    guests: [day(date, 100)],
+  };
+  const personal = {
+    people: [{ ...me, share: [day(date, 25)], paid: [day(date, 49)] }],
+    guests: [day(date, 24)],
+  };
+  const shared = spendingPeople(group, "share", "me", names);
+  assert.deepEqual(shared.chosen.days, [day(date, 101)]);
+  assert.deepEqual(shared.lines.map((s) => s.id), ["me", "other", "guests"]);
+  const privateView = spendingPeople(personal, "share", "guests", names);
+  assert.deepEqual(privateView.lines.map((s) => s.name), ["Маша", "Гости"]);
+  assert.deepEqual(privateView.chosen.days, [day(date, 24)]);
+  assert.equal(spendingPeople(personal, "share", "other", names).chosen, undefined);
+  const paid = spendingPeople(group, "paid", "guests", names);
+  assert.equal(paid.chosen, undefined);
+  assert.deepEqual(paid.lines.map((s) => s.id), ["me", "other"]);
+  assert.deepEqual(paid.lines[0].days, [day(date, 301)]);
+  assert.equal(group.people.length, 2);
+});
+
+test("People beyond the palette can still be selected without including their neighbours", () => {
+  const data = {
+    people: Array.from({ length: 10 }, (_, i) => ({
+      user_id: String(i), display_name: `Member ${i}`, is_member: true, share: [day("2026-09-10", i)], paid: [],
+    })),
+    guests: [day("2026-09-10", 35)],
+  };
+  const names = { guests: "Guests", others: "Everyone else" };
+  const view = spendingPeople(data, "share", "9", names);
+  assert.deepEqual(view.others.ids, ["7", "8", "9", "guests"]);
+  assert.deepEqual(view.chosen.ids, ["9"]);
+  assert.deepEqual(view.chosen.days, [day("2026-09-10", 9)]);
+  assert.deepEqual(spendingPeople(data, "share", "guests", names).chosen.days, data.guests);
 });
 
 test("Details follow the chosen people, measure and category, ending after today at the latest", () => {

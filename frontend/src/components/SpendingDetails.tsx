@@ -38,7 +38,6 @@ function ExpenseList({ scope, start, end, label, category }: Range & { category?
               <span className="block break-words font-medium underline underline-offset-4">{expense.title}</span>
               <span className="mt-1 block text-xs text-muted">
                 {spendingDate(expense.spent_at, language, { year: "numeric" })}
-                {expense.team_id !== teamId && ` · ${t("Personal expenses")}`}
               </span>
             </span>
             <Money minor={expense.total} currency={currency} className="shrink-0" />
@@ -61,6 +60,14 @@ export function ExpensePopover({ scope, ranges, anchor, setAnchor }: {
     const outside = (event: Event) => {
       if (!panel.contains(event.target as Node)) dismiss();
     };
+    // A scroll that brought the trigger into view can dispatch its event
+    // after the click. Only close if the trigger actually moved since opening.
+    const origin = anchor.trigger.getBoundingClientRect();
+    const onScroll = (event: Event) => {
+      if (panel.contains(event.target as Node)) return;
+      const current = anchor.trigger.getBoundingClientRect();
+      if (current.top !== origin.top || current.left !== origin.left) dismiss();
+    };
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         dismiss();
@@ -71,13 +78,13 @@ export function ExpensePopover({ scope, ranges, anchor, setAnchor }: {
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("focusin", outside);
     document.addEventListener("keydown", escape);
-    document.addEventListener("scroll", outside, true);
+    document.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", dismiss);
     return () => {
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("focusin", outside);
       document.removeEventListener("keydown", escape);
-      document.removeEventListener("scroll", outside, true);
+      document.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", dismiss);
     };
   }, [anchor, setAnchor]);
@@ -89,7 +96,7 @@ export function ExpensePopover({ scope, ranges, anchor, setAnchor }: {
       <header className="flex shrink-0 items-center justify-between gap-2 py-1 pl-3 pr-1">
         <h3 id={titleId} className="min-w-0 truncate text-[13px] font-semibold">{person
           ? `${t(person.measure === "share" ? "Who it was for" : "Who paid")} · ${person.name}`
-          : t("Team total")}</h3>
+          : t(scope.personal ? "Personal expenses" : "Shared expenses")}</h3>
         <Button type="button" variant="ghost" size="sm" aria-label={t("Close")} onClick={() => {
           setAnchor(null);
           anchor.trigger.focus({ preventScroll: true });
@@ -122,7 +129,7 @@ export function SpendingCategories({ scope, start, end, label }: Range) {
   return <section className="mt-5 border-t border-line pt-4">
     <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
       <h4 className="text-sm font-semibold">{t("By category")}</h4>
-      <span className="text-xs text-muted">{scope.person?.name ?? t("Everyone")} · {label}</span>
+      <span className="text-xs text-muted">{scope.person?.name ?? t(scope.personal ? "Personal expenses" : "Shared expenses")} · {label}</span>
     </div>
     {query.isPending ? <Skeleton className="h-20 w-full" />
       : query.isError ? <ErrorState message={t("Could not load spending.")} onRetry={() => query.refetch()} />
@@ -130,12 +137,11 @@ export function SpendingCategories({ scope, start, end, label }: Range) {
       : <ul>{query.data.map((row) => {
         const name = row.category_id ? row.name : t("No category");
         const category = row.category_id ?? "none";
-        const title = row.personal ? `${name} · ${t("Personal expenses")}` : name;
         return <li key={category}>
-          <SpendingDetails scope={scope} start={start} end={end} label={`${title} · ${label}`} category={category}
+          <SpendingDetails scope={scope} start={start} end={end} label={`${name} · ${label}`} category={category}
             className="block w-full rounded-control px-2 py-2 text-left text-sm hover:bg-surface-2">
             <span className="mb-1.5 flex items-center justify-between gap-3">
-              <span className="min-w-0 break-words">{row.emoji} {title}</span>
+              <span className="min-w-0 break-words">{row.emoji} {name}</span>
               <span className="shrink-0"><Money minor={row.total} currency={scope.currency} />
                 <span aria-hidden="true" className="ml-2 text-muted">›</span>
               </span>

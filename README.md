@@ -26,9 +26,9 @@ Photograph the receipt, and a vision model reads it into editable line items.
 - **Personal expenses** — under **Expenses → Personal expenses**, record purchases
   for yourself and optional guests. You are always the payer. Only you can read
   or change them; no notifications are sent and shared balances are unchanged.
-  The main **Spending** tab includes shared purchases and the viewer's own
-  personal expenses, including the per-person charts; nobody else sees those
-  personal amounts. No separate personal statistics section is needed.
+  Open **Spending → Personal expenses** to see just your personal receipts.
+  Your share of shared expenses remains in **My budget** and in the team's
+  **By person** view.
   Receipt scanning, drafts, plans, categories, shops, price history
   and comparisons work as usual, in a separate private ledger per user and team.
   Personal prices and categories never appear in the team's shared catalogue.
@@ -47,7 +47,16 @@ Photograph the receipt, and a vision model reads it into editable line items.
   split a long one into parts that never overlap. Each part is read as its own page, at full
   size, so small print stays legible. Zoom in to place the lines (buttons,
   pinch or double tap on a phone, Ctrl/⌘ + scroll on a computer).
-- **Spending analytics** — the Spending section in each team shows this week/month/year against the full previous period, a comparison chart, and history grouped by week, month, or year. **By person** works like the comparison chart — a week by day, a month by day or a year by month, with the same navigation — and counts either what was spent on each member, whoever paid (**Who it was for**, the default), or what they paid themselves (**Who paid**). **Everyone** draws a line per member; choosing one person shows their period against their previous one. Below, everyone's amount and part of the team total for the period; tap a name to show only that person. Weeks start on Monday; totals use purchase dates and include refunds, excluding plans and paybacks.
+- **Spending analytics** — **Shared expenses** opens by default and shows the
+  same team purchases for every member. **Personal expenses** has its own
+  week, month and year totals, history, categories and receipts. Switching
+  between them keeps the selected period and clears the participant filter.
+  Choose **Total** or **By person** on the same chart. **Who it was for**
+  uses each person's share, **Who paid** uses the full amount paid at the till.
+  Select a person to compare their spending with the previous period.
+  Personal receipts with guests also have a **You and guests** breakdown.
+  Weeks start on Monday. Totals use purchase dates and deduct refunds.
+  Plans and paybacks are excluded.
   Tap the chart to see purchases next to the selected point. Both dates appear
   when comparing periods. Tap another point to switch dates or press Escape to close.
   In **Everyone**, select a person's amount to see their purchases for the day.
@@ -55,7 +64,7 @@ Photograph the receipt, and a vision model reads it into editable line items.
   see the receipts behind the total. Each item uses its own category when set
   and falls back to the receipt category. **What could that buy?** converts a
   total or a single category to whole packs or kilograms using the lowest
-  current group price. Shuffle the product or try a custom price without saving it.
+  price in the selected catalog. Shuffle the product or try a custom price without saving it.
 - **Reactions** — tap the smiley or reaction badge on the right of any shared
   purchase, including your own. Choose 💀, 🤨, 🔥 or 🗿 in the floating picker.
   Double-tap or double-click the purchase to toggle your favorite (🔥 by
