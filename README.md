@@ -13,19 +13,30 @@ Photograph the receipt, and a vision model reads it into editable line items.
 
 - **Teams** — a flat, a trip, a household. Invite links, owners and members.
 - **Balances** — who is up, who is down, and the shortest set of payments that
-  clears everything. Mark a payment as made and it settles.
+  clears everything. Confirm the names and amount before marking a debt as paid.
+  **Recent payments** lets the group undo individual member and guest payments
+  for 24 hours after confirmation, even after reloading or switching devices.
+  The deadline only affects undo. Payments stay settled when the day ends.
 - **Guests** — choose **Add guest** on a shared or personal expense and enter
   a name. Split the whole receipt with just that guest or select people on
   each line. A guest needs no account and only appears on this receipt.
   If you pay 1,200 ₽ for two, your budget records 600 ₽ and the guest owes
   you 600 ₽ directly. Nobody else in the team owes anything for that meal.
+  A guest can also pay. Select them in **Who paid?** or use **+ Add guest**
+  inside that field. A guest added there only pays unless you include them
+  in the split or select individual lines. If they cover 1,200 ₽ for three,
+  including themselves, the other two each owe them 400 ₽. Each person,
+  including another guest, can repay their own share independently.
   Mark the debt settled under **Balances → Guest payments** or on the receipt.
   Private guest payments appear under **Personal expenses** only. The receipt
-  keeps the amount already returned when its price changes. You can undo a
-  payment by reopening the receipt.
+  keeps the amount already returned when its price changes. Undo restores the
+  previous paid amount, including partial repayments and refunds. After a
+  correction, undo the latest payment first. Personal payments and their undo
+  history stay in **Personal expenses**. Older guest payments can still be
+  reset from the receipt.
 - **Personal expenses** — under **Expenses → Personal expenses**, record purchases
-  for yourself and optional guests. You are always the payer. Only you can read
-  or change them; no notifications are sent and shared balances are unchanged.
+  for yourself and optional guests. You or a guest can pay. Only you can read
+  or change these expenses. No notifications are sent and shared balances are unchanged.
   Open **Spending → Personal expenses** to see just your personal receipts.
   Your share of shared expenses remains in **My budget** and in the team's
   **By person** view.
@@ -52,7 +63,8 @@ Photograph the receipt, and a vision model reads it into editable line items.
   week, month and year totals, history, categories and receipts. Switching
   between them keeps the selected period and clears the participant filter.
   Choose **Total** or **By person** on the same chart. **Who it was for**
-  uses each person's share, **Who paid** uses the full amount paid at the till.
+  uses each person's share. **Who paid** uses the full amount paid at the till,
+  grouping purchases paid by receipt-local guests under **Guests**.
   Select a person to compare their spending with the previous period.
   Personal receipts with guests also have a **You and guests** breakdown.
   Weeks start on Monday. Totals use purchase dates and deduct refunds.
@@ -186,10 +198,11 @@ and asserted in tests.
 Item-level splits are the source of truth for an itemised expense. The app
 recomputes each participant's total on every write. Each share identifies
 either a member by `user_id` or a guest by `guest_name` within one expense.
-Only member shares enter team balances. **Who paid** shows the full amount
-at the till. **Who it was for** groups guest shares under **Guests** so the
-two views add up to the same amount. Guest repayments never count as income
-or spending.
+The payer is either a member (`payer_id`) or a guest (`payer_guest_name`).
+Only shares with a member on both sides enter team balances. A share involving
+a guest is settled directly with the payer, skipping the payer's own share.
+**Who it was for** groups guest shares under **Guests** so the two views add up
+to the same amount. Guest repayments never count as income or spending.
 
 ---
 

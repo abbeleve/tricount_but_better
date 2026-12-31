@@ -19,6 +19,7 @@ import type {
   ProductFilter,
   ProductList,
   ProductSort,
+  RecentPayment,
   Savings,
   ScanJob,
   ScanJobDetail,
@@ -49,6 +50,7 @@ export const keys = {
   plans: (id: string) => ["team", id, "plans"] as const,
   plan: (id: string, pid: string) => ["team", id, "plan", pid] as const,
   settlements: (id: string) => ["team", id, "settlements"] as const,
+  recentPayments: (id: string) => ["team", id, "recent-payments"] as const,
   invites: (id: string) => ["team", id, "invites"] as const,
   shops: (id: string) => ["team", id, "shops"] as const,
   products: (id: string) => ["team", id, "products"] as const,
@@ -198,6 +200,19 @@ export const useSettlements = (teamId: string) =>
     queryFn: () => api<Settlement[]>(`/teams/${teamId}/settlements`),
   });
 
+export const useRecentPayments = (teamId: string, enabled = true) =>
+  useQuery({
+    queryKey: keys.recentPayments(teamId),
+    queryFn: ({ signal }) => api<RecentPayment[]>(`/teams/${teamId}/recent-payments`, { signal }),
+    enabled,
+    staleTime: 0,
+    // The server returns the newest first. Refresh when the oldest expires.
+    refetchInterval: ({ state }) => {
+      const oldest = state.data?.at(-1);
+      return oldest ? Math.max(5_000, Date.parse(oldest.undo_until) - Date.now() + 250) : false;
+    },
+  });
+
 export const useInvites = (teamId: string) =>
   useQuery({
     queryKey: keys.invites(teamId),
@@ -225,27 +240,33 @@ export function useDeleteExpense(teamId: string) {
   });
 }
 
-/** A direct guest payment changes only the receipt and outstanding guest list. */
-export function useGuestPayment(teamId: string) {
+/** Reconcile the list even on a stale confirmation from another device. */
+function useRefreshPayments(teamId: string) {
   const client = useQueryClient();
+  return async (expenseId?: string | null) => {
+    const affected = expenseId
+      ? [keys.expense(teamId, expenseId), keys.expenses(teamId)]
+      : [keys.settlements(teamId), keys.teams, [...keys.team(teamId), "awards"]];
+    await Promise.all([keys.balances(teamId), keys.recentPayments(teamId), ...affected]
+      .map((queryKey) => client.invalidateQueries({ queryKey })));
+  };
+}
+
+export function useGuestPayment(teamId: string) {
+  const refresh = useRefreshPayments(teamId);
   return useMutation({
-    mutationFn: ({ expenseId, shareId, paid }: { expenseId: string; shareId: string; paid: number }) =>
+    mutationFn: ({ expenseId, shareId, paid, previous }: {
+      expenseId: string; shareId: string; paid: number; previous: number;
+    }) =>
       api<void>(`/teams/${teamId}/expenses/${expenseId}/guests/${shareId}`, {
-        method: "PUT", body: { paid },
+        method: "PUT", body: { paid, expected_paid: previous },
       }),
-    // Re-fetch on a stale id too, in case another device edited this receipt.
-    onSettled: async (_, __, { expenseId }) => {
-      await Promise.all([
-        client.invalidateQueries({ queryKey: keys.balances(teamId) }),
-        client.invalidateQueries({ queryKey: keys.expenses(teamId) }),
-        client.invalidateQueries({ queryKey: keys.expense(teamId, expenseId) }),
-      ]);
-    },
+    onSettled: (_, __, { expenseId }) => refresh(expenseId),
   });
 }
 
 export function useSettleUp(teamId: string) {
-  const invalidate = useTeamInvalidation(teamId);
+  const refresh = useRefreshPayments(teamId);
   return useMutation({
     mutationFn: (body: {
       from_user_id: string;
@@ -253,18 +274,19 @@ export function useSettleUp(teamId: string) {
       amount: number;
       settled_at: string;
       note?: string;
-    }) => api<Settlement>(`/teams/${teamId}/settlements`, { body }),
-    onSuccess: invalidate,
+    }) => api<Settlement>(`/teams/${teamId}/settlements`, { body: { ...body, suggested: true } }),
+    onSettled: () => refresh(),
   });
 }
 
-/** Takes back a "Mark paid" -- one mistaken tap on a phone must not stick. */
-export function useDeleteSettlement(teamId: string) {
-  const invalidate = useTeamInvalidation(teamId);
+export function useUndoPayment(teamId: string) {
+  const refresh = useRefreshPayments(teamId);
   return useMutation({
-    mutationFn: (settlementId: string) =>
-      api<void>(`/teams/${teamId}/settlements/${settlementId}`, { method: "DELETE" }),
-    onSuccess: invalidate,
+    mutationFn: (payment: RecentPayment) => {
+      const path = payment.expense_id ? "guest-payments" : "settlements";
+      return api<void>(`/teams/${teamId}/${path}/${payment.id}`, { method: "DELETE" });
+    },
+    onSettled: (_, __, payment) => refresh(payment.expense_id),
   });
 }
 

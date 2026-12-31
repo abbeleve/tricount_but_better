@@ -47,6 +47,224 @@ def _payment(client, team, actor, expense, paid=None):
     )
 
 
+def _repay(client, team, actor, receipt, share, paid=None):
+    return client.put(
+        f"/api/teams/{team}/expenses/{receipt['id']}/guests/{share['id']}",
+        json={
+            "paid": share["amount"] if paid is None else paid,
+            "expected_paid": share["guest_paid"],
+        },
+        headers=actor.headers,
+    )
+
+
+def test_guest_pays_for_everyone_without_owing_self_or_disturbing_member_balances(
+    client, team, alice, bob, carol, session
+):
+    _buy(client, team, carol, total=1000, shares=[{"user_id": bob.id}])
+    before = _get(client, team, alice, "balances")
+    receipt = _buy(
+        client,
+        team,
+        alice,
+        payer_id=None,
+        payer_guest_name=" Дима ",
+        shares=[{"user_id": alice.id}, {"guest_name": "Дима"}, {"user_id": bob.id}],
+    )
+    assert receipt["payer_id"] is None and receipt["payer_guest_name"] == "Дима"
+    assert session.scalar(select(func.count(User.id))) == 3
+    me, guest, friend = receipt["shares"]
+    assert me["amount"] == guest["amount"] == friend["amount"] == 400_00
+    assert _repay(client, team, alice, receipt, guest).status_code == 404
+    balances = _get(client, team, bob, "balances")
+    assert balances["transfers"] == before["transfers"]
+    assert balances["balances"] == before["balances"]
+    assert balances["total_spend"] == 1210_00
+    for actor, expected in ((alice, 0), (bob, -1000), (carol, 1000)):
+        assert client.get("/api/teams", headers=actor.headers).json()[0]["my_balance"] == expected
+    debts = balances["guest_debts"]
+    assert [(d["user_id"], d["user_name"]) for d in debts] == [
+        (alice.id, alice.name),
+        (bob.id, bob.name),
+    ]
+    assert all(
+        d["outstanding"] == 400_00 and d["payer_name"] == "Дима" and d["payer_id"] is None
+        for d in debts
+    )
+    ledger = _personal(client, team, alice)
+    assert _get(client, ledger, alice, f"budget?month={DAY}")["month"]["spent"] == 400_00
+    for share in (me, friend):
+        assert _repay(client, team, alice, receipt, share).status_code == 204
+        assert _repay(client, team, alice, receipt, share).status_code == 204
+    assert not _get(client, team, alice, "balances")["guest_debts"]
+    assert not _get(client, team, alice, "settlements")
+    history = _get(client, team, bob, "recent-payments")
+    assert {(p["from_name"], p["to_name"], p["amount"]) for p in history} == {
+        (bob.name, "Дима", 400_00),
+        (alice.name, "Дима", 400_00),
+    }
+    entry = next(p for p in history if p["guest_share_id"] == me["id"])
+    url = f"/api/teams/{team}/guest-payments/{entry['id']}"
+    assert client.delete(url, headers=alice.headers).status_code == 204
+    assert _get(client, team, bob, "balances") == balances | {"guest_debts": [debts[0]]}
+    assert _get(client, ledger, alice, f"budget?month={DAY}")["month"]["spent"] == 400_00
+
+
+def test_guest_can_pay_without_a_share_and_cover_another_guest(client, team, alice, bob):
+    # Even a guest named like a member id belongs to a different namespace.
+    receipt = _buy(
+        client,
+        team,
+        alice,
+        payer_id=None,
+        payer_guest_name="Лёша",
+        split_mode="items",
+        shares=[],
+        items=[
+            {"name": "Tea", "total": 101, "shares": [{"user_id": bob.id}, {"guest_name": bob.id}]},
+            {"name": "Refund", "total": -15, "shares": [{"user_id": alice.id}]},
+        ],
+    )
+    assert [s["amount"] for s in receipt["shares"]] == [51, 50, -15]
+    (found,) = _get(client, team, alice, "expenses?q=лЁшА")["items"]
+    assert found["id"] == receipt["id"] and found["payer_guest_name"] == "Лёша"
+    assert found["shares"] == receipt["shares"]
+    assert _get(client, team, alice, f"expenses?payer_id={alice.id}")["items"] == []
+    debts = _get(client, team, alice, "balances")["guest_debts"]
+    assert [d["outstanding"] for d in debts] == [51, 50, -15]
+    assert debts[0]["user_id"] == debts[1]["guest_name"] == bob.id
+    assert all(d["payer_name"] == "Лёша" for d in debts)
+    for share in receipt["shares"]:
+        assert _repay(client, team, bob, receipt, share).status_code == 204
+    assert not _get(client, team, bob, "balances")["guest_debts"]
+    assert {
+        (p["from_name"], p["to_name"], p["amount"])
+        for p in _get(client, team, alice, "recent-payments")
+    } == {
+        (bob.name, "Лёша", 51),
+        (bob.id, "Лёша", 50),
+        ("Лёша", alice.name, 15),
+    }
+    people = _get(client, team, alice, "spending/people")
+    assert all(not person["paid"] for person in people["people"])
+    assert people["guests_paid"] == [{"date": DAY, "total": 86, "expense_count": 1}]
+    assert people["guests"] == [{"date": DAY, "total": 50, "expense_count": 1}]
+    for endpoint in ("categories", "expenses"):
+        url = f"spending/{endpoint}?start={DAY}&end=2026-12-31&measure=paid"
+        assert _get(client, team, alice, url + "&person=guests")[0]["total"] == 86
+        assert _get(client, team, alice, url + f"&person=guests&person={bob.id}")[0]["total"] == 86
+        assert _get(client, team, alice, url + f"&person={bob.id}") == []
+
+
+def test_guest_payer_keeps_repayments_on_edit_and_refunds_only_the_difference(
+    client, team, alice, bob
+):
+    fields = dict(payer_id=None, payer_guest_name="Ира", shares=[{"user_id": bob.id}], total=600)
+    receipt = _buy(client, team, alice, **fields)
+    path = f"/api/teams/{team}/expenses/{receipt['id']}"
+    assert _repay(client, team, bob, receipt, receipt["shares"][0]).status_code == 204
+    (entry,) = _get(client, team, alice, "recent-payments")
+    for changed in (
+        {"payer_guest_name": "Игорь"},
+        {"payer_id": alice.id, "payer_guest_name": None},
+        {"shares": [{"guest_name": bob.id}]},
+    ):
+        response = client.put(path, headers=alice.headers, json=_body(alice, **fields) | changed)
+        assert response.status_code == 409
+    edited = client.put(
+        path,
+        headers=alice.headers,
+        json=_body(alice, **fields) | {"payer_guest_name": "ИРА", "total": 400},
+    ).json()
+    (share,) = edited["shares"]
+    assert share["guest_paid"] == 600
+    assert _repay(client, team, alice, receipt, receipt["shares"][0]).status_code == 404
+    (debt,) = _get(client, team, alice, "balances")["guest_debts"]
+    assert debt["outstanding"] == -200
+    assert _repay(client, team, bob, edited, share).status_code == 204
+    (refund,) = _get(client, team, bob, "recent-payments")
+    assert (refund["from_name"], refund["to_name"], refund["amount"]) == ("ИРА", bob.name, 200)
+    base = f"/api/teams/{team}/guest-payments"
+    assert client.delete(f"{base}/{entry['id']}", headers=alice.headers).status_code == 409
+    assert client.delete(f"{base}/{refund['id']}", headers=alice.headers).status_code == 204
+    assert _get(client, team, bob, "balances")["guest_debts"] == [debt]
+    assert client.delete(f"{base}/{entry['id']}", headers=alice.headers).status_code == 204
+    assert _get(client, team, bob, "balances")["guest_debts"][0]["outstanding"] == 400
+    changed = client.put(path, headers=alice.headers, json=_body(alice, shares=fields["shares"]))
+    assert changed.status_code == 200 and changed.json()["payer_guest_name"] is None
+    assert _get(client, team, bob, "balances")["guest_debts"] == []
+
+
+def test_guest_pays_a_private_plan_without_a_share_or_any_team_activity(client, team, alice, bob):
+    ledger = _personal(client, team, alice)
+    base = f"/api/teams/{ledger}"
+    plan = client.post(
+        f"{base}/plans", headers=alice.headers, json={"title": "Plan", "items": [{"name": "Book"}]}
+    ).json()
+    body = {
+        "title": "Book",
+        "spent_at": DAY,
+        "payer_guest_name": "Оля",
+        "total": 420,
+        "shares": [{"user_id": alice.id}],
+    }
+    response = client.post(f"{base}/plans/{plan['id']}/complete", headers=alice.headers, json=body)
+    assert response.status_code == 201, response.text
+    receipt = response.json()
+    assert receipt["payer_id"] is None and receipt["payer_guest_name"] == "Оля"
+    (share,) = receipt["shares"]
+    assert share["user_id"] == alice.id and share["amount"] == 420
+    assert _get(client, ledger, alice, f"budget?month={DAY}")["month"]["spent"] == 420
+    people = _get(client, ledger, alice, "spending/people")
+    assert not people["guests"] and people["guests_paid"][0]["total"] == 420
+    assert _get(client, ledger, alice, "balances")["guest_debts"][0]["outstanding"] == 420
+    assert _repay(client, ledger, bob, receipt, share).status_code == 404
+    assert _repay(client, ledger, alice, receipt, share).status_code == 204
+    (entry,) = _get(client, ledger, alice, "recent-payments")
+    assert entry["from_name"] == alice.name and entry["to_name"] == "Оля"
+    assert not _get(client, team, bob, "spending/people")["guests_paid"]
+    assert not _get(client, team, alice, "balances")["guest_debts"]
+    assert not _get(client, team, alice, "recent-payments")
+    assert not client.get("/api/notifications", headers=bob.headers).json()["items"]
+    wrong = body | {"shares": [{"user_id": bob.id}]}
+    assert client.post(f"{base}/expenses", json=wrong, headers=alice.headers).status_code == 422
+
+
+def test_receipt_requires_one_unambiguous_payer(client, team, alice):
+    fields = _body(alice, payer_id=None)
+    for invalid in (
+        {},
+        {"payer_guest_name": "   "},
+        {"payer_guest_name": "x" * 81},
+        {"payer_guest_name": "Дима", "payer_id": alice.id},
+        {"payer_guest_name": "дИМА"},
+        {"payer_guest_name": "Alex", "shares": [{"user_id": str(uuid.uuid4())}]},
+    ):
+        response = client.post(
+            f"/api/teams/{team}/expenses", json=fields | invalid, headers=alice.headers
+        )
+        assert response.status_code == 422, response.text
+    assert _get(client, team, alice, "expenses")["total_count"] == 0
+
+
+def test_member_cannot_leave_with_an_open_guest_debt_or_reopen_it_after_leaving(
+    client, team, alice, bob
+):
+    receipt = _buy(
+        client, team, alice, payer_id=None, payer_guest_name="Гость", shares=[{"user_id": bob.id}]
+    )
+    url = f"/api/teams/{team}/members/{bob.id}"
+    assert client.delete(url, headers=bob.headers).status_code == 409
+    assert _repay(client, team, bob, receipt, receipt["shares"][0]).status_code == 204
+    (entry,) = _get(client, team, alice, "recent-payments")
+    assert client.delete(url, headers=bob.headers).status_code == 204
+    assert not _get(client, team, alice, "recent-payments")
+    undo = f"/api/teams/{team}/guest-payments/{entry['id']}"
+    assert client.delete(undo, headers=alice.headers).status_code == 409
+    saved = _get(client, team, alice, f"expenses/{receipt['id']}")
+    assert _repay(client, team, alice, saved, saved["shares"][0], paid=0).status_code == 409
+
+
 def test_friend_pays_me_directly_without_a_membership_or_a_team_debt(
     client, team, alice, bob, session
 ):

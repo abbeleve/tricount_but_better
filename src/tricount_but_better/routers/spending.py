@@ -84,7 +84,10 @@ def _spending_lines(
     )
     user_ids = [p for p in person or [] if p != "guests"]
     if person and measure == "paid":
-        lines = lines.where(Expense.payer_id.in_(user_ids))
+        selected = Expense.payer_id.in_(user_ids)
+        if "guests" in person:
+            selected |= Expense.payer_guest_name.is_not(None)
+        lines = lines.where(selected)
     elif person:
         # Never join the whole receipt's shares onto its individual items.
         selected = func.coalesce(ItemShare.user_id, ExpenseShare.user_id).in_(user_ids)
@@ -154,10 +157,10 @@ def spending_expenses(
     ]
 
 
-def _by_person(
-    rows: list[tuple[uuid.UUID, date, int, int]],
-) -> dict[uuid.UUID, list[DailySpendingOut]]:
-    days: dict[uuid.UUID, list[DailySpendingOut]] = defaultdict(list)
+def _by_person[Key](
+    rows: list[tuple[Key, date, int, int]],
+) -> dict[Key, list[DailySpendingOut]]:
+    days: dict[Key, list[DailySpendingOut]] = defaultdict(list)
     for user_id, spent_at, total, count in rows:
         days[user_id].append(DailySpendingOut(date=spent_at, total=total, expense_count=count))
     return days
@@ -182,6 +185,9 @@ def people_spending(team: TeamDep, session: DbSession) -> PeopleSpendingOut:
             .order_by(Expense.spent_at)
         ).all()
     )
+    # All guest payers have a NULL member id. Keep this series even if
+    # none of those guests had a personal share of what they bought.
+    guests_paid = paid.pop(None, [])
     share = _by_person(
         session.execute(
             select(
@@ -230,6 +236,7 @@ def people_spending(team: TeamDep, session: DbSession) -> PeopleSpendingOut:
 
     return PeopleSpendingOut(
         currency=team.currency,
+        guests_paid=guests_paid,
         guests=[
             DailySpendingOut(date=day, total=amount, expense_count=count)
             for day, amount, count in guests

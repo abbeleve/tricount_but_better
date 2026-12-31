@@ -7,8 +7,9 @@ import uuid
 from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import aliased
 
-from ..balances import simplify_debts, team_net
+from ..balances import Transfer, simplify_debts, team_net
 from ..deps import CurrentUser, DbSession, Membership, OwnerMembership, TeamDep
 from ..models import (
     Category,
@@ -20,13 +21,16 @@ from ..models import (
     TeamRole,
     User,
 )
+from ..payments import check_undo_window, recent_payments, undo_guest_payment
 from ..schemas import (
     BalanceOut,
     BalancesOut,
     CategoryTotalOut,
     GuestDebtOut,
+    MemberGuestDebtOut,
     MemberOut,
     MemberUpdate,
+    RecentPaymentOut,
     SettlementCreate,
     SettlementOut,
     TeamCreate,
@@ -144,7 +148,11 @@ def list_teams(user: CurrentUser, session: DbSession) -> list[TeamOut]:
         session.execute(
             select(Expense.team_id, func.sum(ExpenseShare.amount))
             .join(Expense, Expense.id == ExpenseShare.expense_id)
-            .where(Expense.team_id.in_(team_ids), ExpenseShare.user_id == user.id)
+            .where(
+                Expense.team_id.in_(team_ids),
+                Expense.payer_id.is_not(None),
+                ExpenseShare.user_id == user.id,
+            )
             .group_by(Expense.team_id)
         ).all()
     )
@@ -311,7 +319,18 @@ def remove_member(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "that person is not in this team")
 
     net = team_net(session, membership.team_id)
-    if net.get(member_user_id, 0) != 0:
+    owes_guest = session.scalar(
+        select(ExpenseShare.id)
+        .join(Expense, Expense.id == ExpenseShare.expense_id)
+        .where(
+            Expense.team_id == membership.team_id,
+            Expense.payer_guest_name.is_not(None),
+            ExpenseShare.user_id == member_user_id,
+            ExpenseShare.amount != ExpenseShare.direct_paid,
+        )
+        .limit(1)
+    )
+    if net.get(member_user_id, 0) != 0 or owes_guest:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "settle up with this person before removing them from the team",
@@ -332,25 +351,30 @@ def get_balances(membership: Membership, team: TeamDep, session: DbSession) -> B
     total_spend = (
         session.scalar(select(func.sum(Expense.total)).where(Expense.team_id == team.id)) or 0
     )
+    consumer = aliased(User)
     guests = session.execute(
         select(
             ExpenseShare.id,
             ExpenseShare.guest_name,
+            ExpenseShare.user_id,
+            consumer.display_name.label("user_name"),
             ExpenseShare.expense_id,
             Expense.title,
             Expense.spent_at,
             Expense.payer_id,
-            User.display_name.label("payer_name"),
-            ExpenseShare.guest_paid,
-            (ExpenseShare.amount - ExpenseShare.guest_paid).label("outstanding"),
+            func.coalesce(Expense.payer_guest_name, User.display_name).label("payer_name"),
+            ExpenseShare.direct_paid.label("guest_paid"),
+            (ExpenseShare.amount - ExpenseShare.direct_paid).label("outstanding"),
         )
         .select_from(ExpenseShare)
         .join(Expense, Expense.id == ExpenseShare.expense_id)
-        .join(User, User.id == Expense.payer_id)
+        .outerjoin(User, User.id == Expense.payer_id)
+        .outerjoin(consumer, consumer.id == ExpenseShare.user_id)
         .where(
             Expense.team_id == team.id,
-            ExpenseShare.guest_name.is_not(None),
-            ExpenseShare.amount != ExpenseShare.guest_paid,
+            # SQL equivalent of Expense.is_direct_share, including NULLs.
+            ExpenseShare.guest_name.is_distinct_from(Expense.payer_guest_name),
+            ExpenseShare.amount != ExpenseShare.direct_paid,
         )
         .order_by(Expense.spent_at.desc(), Expense.created_at.desc(), ExpenseShare.position)
     ).mappings()
@@ -373,7 +397,12 @@ def get_balances(membership: Membership, team: TeamDep, session: DbSession) -> B
             )
             for t in simplify_debts({u: n for u, n in net.items() if u in names})
         ],
-        guest_debts=[GuestDebtOut.model_validate(row) for row in guests],
+        guest_debts=[
+            GuestDebtOut.model_validate(row)
+            if row.guest_name is not None
+            else MemberGuestDebtOut.model_validate(row)
+            for row in guests
+        ],
         total_spend=total_spend,
     )
 
@@ -404,6 +433,18 @@ def category_totals(
     return sorted(out, key=lambda c: -c.total)
 
 
+@router.get("/{team_id}/recent-payments")
+def list_recent_payments(team: TeamDep, session: DbSession) -> list[RecentPaymentOut]:
+    members = {member.user_id: member.display_name for member in _members_out(session, team.id)}
+    return recent_payments(session, team.id, members)
+
+
+@router.delete("/{team_id}/guest-payments/{payment_id}", status_code=status.HTTP_204_NO_CONTENT)
+def undo_guest_settlement(payment_id: uuid.UUID, team: TeamDep, session: DbSession) -> None:
+    undo_guest_payment(session, team.id, payment_id)
+    session.commit()
+
+
 @router.get("/{team_id}/settlements", response_model=list[SettlementOut])
 def list_settlements(membership: Membership, team: TeamDep, session: DbSession) -> list[Settlement]:
     return list(
@@ -427,6 +468,8 @@ def create_settlement(
     user: CurrentUser,
     session: DbSession,
 ) -> Settlement:
+    if payload.suggested:
+        session.execute(select(Team.id).where(Team.id == team.id).with_for_update())
     member_ids = {
         m
         for m in session.scalars(
@@ -450,6 +493,14 @@ def create_settlement(
         settled_at=payload.settled_at,
     )
     session.add(settlement)
+    if payload.suggested:
+        # Acquire SQLite's write lock before rechecking the suggestion. A
+        # second confirmation from a different tab must not pay it twice.
+        session.flush()
+        net = team_net(session, team.id, exclude_settlement=settlement.id)
+        current = simplify_debts({u: n for u, n in net.items() if u in member_ids})
+        if Transfer(payload.from_user_id, payload.to_user_id, payload.amount) not in current:
+            raise HTTPException(409, "suggested payment changed")
     session.commit()
     return settlement
 
@@ -459,5 +510,11 @@ def delete_settlement(settlement_id: uuid.UUID, membership: Membership, session:
     settlement = session.get(Settlement, settlement_id)
     if settlement is None or settlement.team_id != membership.team_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "settlement not found")
+    check_undo_window(settlement.created_at)
+    members = session.scalars(
+        select(TeamMember.user_id).where(TeamMember.team_id == membership.team_id)
+    ).all()
+    if settlement.from_user_id not in members or settlement.to_user_id not in members:
+        raise HTTPException(409, "cannot restore a debt for a former member")
     session.delete(settlement)
     session.commit()

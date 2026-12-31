@@ -179,15 +179,16 @@ export function personSeries(people: PersonSpending[], measure: SpendingMeasure,
   }];
 }
 
-/** Guests consume part of a receipt but never pay at the till. Keep an
- * individual selectable even if the chart groups them with other people. */
+/** The guest series for the payer and the consumer can be different. Keep
+ * individuals selectable even if the chart groups them with other people. */
 export function spendingPeople(
   data: PeopleSpending, measure: SpendingMeasure, selected: string,
   names: { guests: string; others: string },
 ) {
-  const people = measure === "share" && data.guests.length
+  const guestDays = measure === "share" ? data.guests : data.guests_paid;
+  const people = guestDays?.length
     ? [...data.people, {
-        user_id: "guests", display_name: names.guests, is_member: false, paid: [], share: data.guests,
+        user_id: "guests", display_name: names.guests, is_member: false, paid: data.guests_paid ?? [], share: data.guests,
       }]
     : data.people;
   const lines = personSeries(people, measure).map((series, index) => ({

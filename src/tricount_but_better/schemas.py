@@ -293,7 +293,8 @@ class ItemIn(BaseModel):
 
 class ExpenseBase(BaseModel):
     title: str = Field(min_length=1, max_length=160)
-    payer_id: uuid.UUID
+    payer_id: uuid.UUID | None = None
+    payer_guest_name: GuestName | None = None
     spent_at: date
     note: str = Field(default="", max_length=2000)
     category_id: uuid.UUID | None = None
@@ -307,6 +308,8 @@ class ExpenseBase(BaseModel):
 
     @model_validator(mode="after")
     def _check_mode(self) -> Self:
+        if (self.payer_id is None) == (self.payer_guest_name is None):
+            raise ValueError("choose exactly one member or guest as payer")
         if self.split_mode is SplitMode.total:
             if self.total is None:
                 raise ValueError("a total-split expense needs a total")
@@ -327,6 +330,8 @@ class ExpenseBase(BaseModel):
         # A name identifies the same guest across lines of just this receipt.
         names = {s.guest_name for s in self.shares if s.guest_name}
         names.update(s.guest_name for item in self.items for s in item.shares if s.guest_name)
+        if self.payer_guest_name:
+            names.add(self.payer_guest_name)
         if len({name.casefold() for name in names}) != len(names):
             raise ValueError("use a distinct name for each guest")
         return self
@@ -357,9 +362,15 @@ class ExpenseGuestOut(GuestShareOut):
     guest_paid: int
 
 
+class ExpenseMemberOut(ShareOut):
+    id: uuid.UUID
+    guest_paid: int = Field(validation_alias="paid_to_guest")
+
+
 class GuestPaymentIn(BaseModel):
     # Absolute, signed payment to date. A retry or undo must not double it.
     paid: int = Field(strict=True, gt=-(2**53), lt=2**53)
+    expected_paid: int | None = Field(default=None, strict=True, gt=-(2**53), lt=2**53)
 
 
 class ExpenseItemOut(BaseModel):
@@ -395,14 +406,15 @@ class ExpenseOut(BaseModel):
     currency: str
     total: int
     spent_at: date
-    payer_id: uuid.UUID
+    payer_id: uuid.UUID | None
+    payer_guest_name: str | None
     category_id: uuid.UUID | None
     shop_id: uuid.UUID | None = None
     split_mode: SplitMode
     source: ExpenseSource
     receipt_id: uuid.UUID | None
     created_at: datetime
-    shares: list[ShareOut | ExpenseGuestOut]
+    shares: list[ExpenseMemberOut | ExpenseGuestOut]
     items: list[ExpenseItemOut]
     reactions: ReactionsOut = Field(default_factory=ReactionsOut)
     # Only on a create or update: receipt prices that differ from what the shop's
@@ -716,23 +728,31 @@ class TransferOut(BaseModel):
     amount: int
 
 
-class GuestDebtOut(BaseModel):
+class DirectDebtOut(BaseModel):
     id: uuid.UUID
-    guest_name: str
     expense_id: uuid.UUID
     title: str
     spent_at: date
-    payer_id: uuid.UUID
+    payer_id: uuid.UUID | None
     payer_name: str
     guest_paid: int
     outstanding: int
+
+
+class GuestDebtOut(DirectDebtOut):
+    guest_name: str
+
+
+class MemberGuestDebtOut(DirectDebtOut):
+    user_id: uuid.UUID
+    user_name: str
 
 
 class BalancesOut(BaseModel):
     currency: str
     balances: list[BalanceOut]
     transfers: list[TransferOut]
-    guest_debts: list[GuestDebtOut]
+    guest_debts: list[GuestDebtOut | MemberGuestDebtOut]
     total_spend: int
 
 
@@ -799,6 +819,7 @@ class PeopleSpendingOut(BaseModel):
     currency: str
     people: list[PersonSpendingOut]
     guests: list[DailySpendingOut]
+    guests_paid: list[DailySpendingOut]
 
 
 class CategoryTotalOut(BaseModel):
@@ -829,6 +850,9 @@ class SettlementCreate(BaseModel):
     amount: int = Field(gt=0)
     settled_at: date
     note: str = Field(default="", max_length=500)
+    # The balances screen confirms a particular suggestion. Other callers
+    # can still record an arbitrary real-world transfer or partial payment.
+    suggested: bool = False
 
     @model_validator(mode="after")
     def _distinct(self) -> Self:
@@ -846,6 +870,18 @@ class SettlementOut(ORMModel):
     note: str
     settled_at: date
     created_at: datetime
+
+
+class RecentPaymentOut(BaseModel):
+    id: uuid.UUID
+    from_name: str
+    to_name: str
+    amount: int
+    created_at: datetime
+    undo_until: datetime
+    expense_id: uuid.UUID | None = None
+    expense_title: str | None = None
+    guest_share_id: uuid.UUID | None = None
 
 
 # ------------------------------------------------------------------ notifications

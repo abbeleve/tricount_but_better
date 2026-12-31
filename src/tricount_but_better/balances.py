@@ -76,22 +76,27 @@ def simplify_debts(net: dict[uuid.UUID, int]) -> list[Transfer]:
     return transfers
 
 
-def team_net(session: Session, team_id: uuid.UUID) -> dict[uuid.UUID, int]:
+def team_net(
+    session: Session, team_id: uuid.UUID, *, exclude_settlement: uuid.UUID | None = None
+) -> dict[uuid.UUID, int]:
     """Net balance per user for one team, read straight from the ledger tables."""
-    # Each member share credits its payer and debits its consumer equally.
-    # Guest shares go directly to the payer, outside team debt simplification.
+    # Only member-to-member shares participate in simplification. Either
+    # side can be a guest, in which case the receipt is settled directly.
     shares = session.execute(
         select(Expense.payer_id, ExpenseShare.user_id, ExpenseShare.amount)
         .join(Expense, Expense.id == ExpenseShare.expense_id)
-        .where(Expense.team_id == team_id, ExpenseShare.user_id.is_not(None))
+        .where(
+            Expense.team_id == team_id,
+            Expense.payer_id.is_not(None),
+            ExpenseShare.user_id.is_not(None),
+        )
     ).all()
-    settlements = list(
-        session.execute(
-            select(Settlement.from_user_id, Settlement.to_user_id, Settlement.amount).where(
-                Settlement.team_id == team_id
-            )
-        ).all()
+    payments = select(Settlement.from_user_id, Settlement.to_user_id, Settlement.amount).where(
+        Settlement.team_id == team_id
     )
+    if exclude_settlement is not None:
+        payments = payments.where(Settlement.id != exclude_settlement)
+    settlements = session.execute(payments).all()
     return net_from_rows(
         [(payer, amount) for payer, _, amount in shares],
         [(consumer, amount) for _, consumer, amount in shares],

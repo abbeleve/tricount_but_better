@@ -133,6 +133,22 @@ test("The same chart switches between people and measures within one ledger, kee
   assert.equal(group.people.length, 2);
 });
 
+test("Guest payments use the full receipt on the paid chart, even without a guest share", () => {
+  const date = "2026-12-31";
+  const names = { guests: "Гости", others: "Остальные" };
+  const data = {
+    people: [{ user_id: "me", display_name: "Маша", is_member: true, share: [day(date, 750)], paid: [] }],
+    guests: [], guests_paid: [day(date, 750)],
+  };
+  const paid = spendingPeople(data, "paid", "guests", names);
+  assert.deepEqual(paid.chosen.days, data.guests_paid);
+  assert.deepEqual(paid.chosen.ids, ["guests"]);
+  assert.equal(spendingPeople(data, "share", "guests", names).chosen, undefined);
+  const shared = { ...data, guests: [day(date, 100)], guests_paid: [day(date, 850)] };
+  assert.deepEqual(spendingPeople(shared, "paid", "guests", names).chosen.days, shared.guests_paid);
+  assert.deepEqual(spendingPeople(shared, "share", "guests", names).chosen.days, shared.guests);
+});
+
 test("People beyond the palette can still be selected without including their neighbours", () => {
   const data = {
     people: Array.from({ length: 10 }, (_, i) => ({

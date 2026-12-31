@@ -19,13 +19,13 @@ export function PeopleFilters({ model, personal, measure, onMeasure, onPerson }:
 }) {
   const { t } = useI18n();
   return <div className="mb-4 flex flex-wrap items-center gap-2">
-    {!personal && <Segmented compact value={measure} onChange={onMeasure} label={t("What to count")}
+    <Segmented compact value={measure} onChange={onMeasure} label={t("What to count")}
       options={SPENDING_MEASURES.map((value) => ({
         value,
         label: value === "share"
           ? <><span className="max-sm:sr-only">{t(MEASURES.share)}</span><span aria-hidden="true" className="sm:hidden">{t("Shares")}</span></>
           : t(MEASURES.paid),
-      }))} />}
+      }))} />
     <div className="min-w-0 max-w-full grow basis-26 sm:max-w-60">
       <Select aria-label={t("Whose spending")} value={model.chosen?.id ?? "all"}
         onChange={(event) => onPerson(event.target.value)}>
@@ -37,7 +37,7 @@ export function PeopleFilters({ model, personal, measure, onMeasure, onPerson }:
       </Select>
     </div>
     <p className="w-full text-xs text-muted">
-      {t(personal
+      {t(personal && measure === "share"
         ? "Your share and guest shares on personal receipts."
         : measure === "share"
           ? "How much was spent on each person, whoever paid."

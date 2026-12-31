@@ -57,7 +57,7 @@ function LedgerSpending({ team, today, period, anchor, selectPeriod }: Selection
   const isCurrent = start === periodStart(today, period);
   const label = periodLabel(start, end, period, language);
   const ledgerLabel = t(personal ? "Personal expenses" : "Shared expenses");
-  const canComparePeople = !personal || !!people.data?.guests.length;
+  const canComparePeople = !personal || !!people.data?.guests.length || !!people.data?.guests_paid?.length;
   const comparing = canComparePeople && byPerson;
   const model = comparing && people.data ? spendingPeople(people.data, measure, person, {
     guests: t("Guests"), others: t("Everyone else"),
@@ -109,7 +109,8 @@ function LedgerSpending({ team, today, period, anchor, selectPeriod }: Selection
           </p>}
           {model && <PeopleFilters model={model} personal={personal} measure={measure} onPerson={setPerson}
             onMeasure={(next) => {
-              if (next === "paid" && person === "guests") setPerson("all");
+              const guests = next === "paid" ? people.data?.guests_paid : people.data?.guests;
+              if (!guests?.length && person === "guests") setPerson("all");
               setMeasure(next);
             }} />}
           <div className="mb-4 flex items-center justify-between gap-2">

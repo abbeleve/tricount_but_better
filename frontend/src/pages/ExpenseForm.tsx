@@ -5,6 +5,7 @@ import { AppShell, PageTitle } from "../components/Layout";
 import { ReceiptScanner } from "../components/ReceiptScanner";
 import { CategoryPicker } from "../components/CategoryPicker";
 import { GuestBalance } from "../components/GuestDebts";
+import { PaymentButton, PaymentError, UndoButton } from "../components/Payments";
 import { GuestEditor } from "../components/GuestEditor";
 import { LevelTree } from "../components/LevelTree";
 import { BasketComparison, PriceVerdict } from "../components/PriceViz";
@@ -32,18 +33,23 @@ import {
   useGuestPayment,
   usePlan,
   useProducts,
+  useRecentPayments,
   useReviewPrices,
   useServerConfig,
   useShops,
   useTeam,
   useTeamInvalidation,
+  useUndoPayment,
 } from "../hooks/queries";
 import { useAuth } from "../hooks/useAuth";
 import { useScanFlow } from "../hooks/useScanFlow";
 import { ApiError, api } from "../lib/api";
 import { todayLocal } from "../lib/dates";
 import { draftKey, readDraft, removeDraft, writeDraft, type DraftSlot } from "../lib/drafts";
-import { guestKey, includeGuest, removeGuest, shareInput, shareKey } from "../lib/expense-guests";
+import {
+  directShares, guestKey, guestTransfer, includeGuest, payerInput, payerKey, receiptGuests,
+  removeGuest, shareInput, shareKey,
+} from "../lib/expense-guests";
 import { formatMoney, previewEqualSplit, toMajorString, toMinor } from "../lib/money";
 import { shredReceipt } from "../lib/shredder";
 import { expensesPath } from "../lib/personal";
@@ -89,11 +95,21 @@ interface FormDraft {
   shopId: string;
   shopNotice: { match: ShopMatch; merchant: string | null } | null;
   guests?: string[];
+  /** Older drafts used payerOnly to remember the one member splitting with guests. */
   payerOnly?: boolean;
+  splitMember?: string | null;
+  excludePayer?: boolean;
   items: Omit<ItemDraft, "key">[];
 }
 
 /* ------------------------------------------------------ participant picker */
+
+function receiptPeople(members: Member[], guests: string[]) {
+  return [
+    ...members.map((m) => ({ id: m.user_id, name: m.display_name, guest: false })),
+    ...guests.map((name) => ({ id: guestKey(name), name, guest: true })),
+  ];
+}
 
 /**
  * Toggling who is in on something. Names rather than avatars alone: at three
@@ -113,10 +129,7 @@ function PeoplePicker({
   size?: "sm" | "md";
 }) {
   const { t } = useI18n();
-  const people = [
-    ...members.map((m) => ({ id: m.user_id, name: m.display_name, guest: false })),
-    ...guests.map((name) => ({ id: guestKey(name), name, guest: true })),
-  ];
+  const people = receiptPeople(members, guests);
   return (
     <div className="flex flex-wrap gap-1.5 pointer-coarse:gap-2">
       {people.map(({ id, name, guest }) => {
@@ -164,6 +177,8 @@ export default function ExpenseForm() {
   const invalidate = useTeamInvalidation(teamId);
   const remove = useDeleteExpense(teamId);
   const payment = useGuestPayment(teamId);
+  const undo = useUndoPayment(teamId);
+  const changingPayment = payment.isPending || undo.isPending;
   const shops = useShops(teamId);
   const reviewPrices = useReviewPrices(teamId);
 
@@ -189,13 +204,23 @@ export default function ExpenseForm() {
   const [review, setReview] = useState<PriceAnswer[] | null>(null);
   const [items, setItems] = useState<ItemDraft[]>([]);
   const [guests, setGuests] = useState<string[]>([]);
-  const [addingGuest, setAddingGuest] = useState(false);
-  const [payerOnly, setPayerOnly] = useState(false);
-  const savedGuests = existing.data?.shares.filter((share) => "guest_name" in share) ?? [];
+  const [addingGuest, setAddingGuest] = useState<"guest" | "payer" | null>(null);
+  const [splitMember, setSplitMember] = useState<string | null>(null);
+  const [excludePayer, setExcludePayer] = useState(false);
+  const payingGuest = payerInput(payerId).payer_guest_name;
+  const savedDirect = existing.data ? directShares(existing.data) : [];
+  const samePayer = existing.data && payerId === payerKey(existing.data);
+  const recent = useRecentPayments(teamId, Boolean(expenseId && savedDirect.length));
+  const nameOf = (id: string | null) => members.find((m) => m.user_id === id)?.display_name ?? t("Someone");
+  const savedPayerName = existing.data?.payer_guest_name
+    ? `${existing.data.payer_guest_name} (${t("guest")})`
+    : nameOf(existing.data?.payer_id ?? null);
   const picking = !personal || guests.length > 0;
+  // Changing who handed over the money never changes the selected people.
+  const payerOnlyPays = items.length ? !items.some((item) => item.userIds.includes(payerId)) : excludePayer;
   const defaults = [
-    ...(payerOnly ? [payerId] : members.map((member) => member.user_id)),
-    ...guests.map(guestKey),
+    ...(splitMember ? [splitMember] : members.map((member) => member.user_id)),
+    ...guests.map(guestKey).filter((key) => key !== payerId || !payerOnlyPays),
   ];
   /** The line just added by hand, so its name field can take focus. */
   const [focusKey, setFocusKey] = useState<string | null>(null);
@@ -217,11 +242,13 @@ export default function ExpenseForm() {
     const ids = new Set(people.map((m) => m.user_id));
     const names = saved.guests ?? [];
     setGuests(names);
-    setPayerOnly(Boolean(names.length && saved.payerOnly));
+    const limitedTo = saved.splitMember ?? (saved.payerOnly ? saved.payerId : null);
+    setSplitMember(names.length && limitedTo && ids.has(limitedTo) ? limitedTo : null);
+    setExcludePayer(Boolean(saved.excludePayer));
     setTitle(saved.title);
     setNote(saved.note);
-    setPayerId(ids.has(saved.payerId) ? saved.payerId : me);
     for (const name of names) ids.add(guestKey(name));
+    setPayerId(ids.has(saved.payerId) ? saved.payerId : me);
     setSpentAt(saved.spentAt);
     spentAtTouched.current = saved.spentAtTouched;
     setCategoryId(saved.categoryId);
@@ -252,12 +279,15 @@ export default function ExpenseForm() {
     const e: Expense = existing.data;
     setTitle(e.title);
     setNote(e.note);
-    setPayerId(e.payer_id);
+    setPayerId(payerKey(e));
     setSpentAt(e.spent_at);
     setCategoryId(e.category_id ?? "");
     setShopId(e.shop_id ?? "");
-    setGuests(savedGuests.map((s) => s.guest_name));
-    setPayerOnly(savedGuests.length > 0 && e.shares.every((s) => "guest_name" in s || s.user_id === e.payer_id));
+    const names = receiptGuests(e);
+    setGuests(names);
+    const included = e.shares.flatMap((s) => "user_id" in s ? [s.user_id] : []);
+    setSplitMember(names.length && included.length === 1 ? included[0] : null);
+    setExcludePayer(!!e.payer_guest_name && !e.shares.some((s) => shareKey(s) === payerKey(e)));
     setItems(e.split_mode === "total"
       ? [{
           key: nextKey(),
@@ -266,7 +296,7 @@ export default function ExpenseForm() {
           userIds: e.shares.map(shareKey),
           // Keep a historical weighted split exact until its participant list is changed.
           weights: Object.fromEntries(e.shares.map((share) => [
-            shareKey(share), savedGuests.length ? share.weight ?? "1" : String(Math.abs(share.amount) || (e.total === 0 ? 1 : 0)),
+            shareKey(share), names.length ? share.weight ?? "1" : String(Math.abs(share.amount) || (e.total === 0 ? 1 : 0)),
           ])),
         }]
       : e.items.map((item) => ({
@@ -310,7 +340,7 @@ export default function ExpenseForm() {
     if (!draftId || !formReady || finished.current) return;
     const data: FormDraft = {
       title, note, payerId, spentAt, spentAtTouched: spentAtTouched.current,
-      categoryId, shopId, shopNotice, guests, payerOnly,
+      categoryId, shopId, shopNotice, guests, splitMember, excludePayer,
       items: items.map(({ key: _key, ...item }) => item),
     };
     const snapshot = JSON.stringify(data);
@@ -318,7 +348,7 @@ export default function ExpenseForm() {
     pristine.current ??= draft ? "" : snapshot;
     if (snapshot === pristine.current || (!title.trim() && !items.length && !guests.length)) removeDraft(draftId);
     else writeDraft(draftId, data, { title: title.trim(), total: itemsTotal, lines: items.length, currency });
-  }, [draftId, formReady, draft, title, note, payerId, spentAt, categoryId, shopId, shopNotice, guests, payerOnly, items, itemsTotal, currency]);
+  }, [draftId, formReady, draft, title, note, payerId, spentAt, categoryId, shopId, shopNotice, guests, splitMember, excludePayer, items, itemsTotal, currency]);
 
   function deleteDraft() {
     finished.current = true;
@@ -365,7 +395,7 @@ export default function ExpenseForm() {
     mutationFn: () => {
       const base = {
         title: title.trim(),
-        payer_id: personal ? user!.id : payerId,
+        ...payerInput(payerId),
         spent_at: spentAt,
         note,
         category_id: categoryId || null,
@@ -412,7 +442,7 @@ export default function ExpenseForm() {
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (valid && !payment.isPending && !scan.scanning && !save.isPending) save.mutate();
+    if (valid && !changingPayment && !scan.scanning && !save.isPending) save.mutate();
   }
 
   /* --------------------------------------------------------- validation */
@@ -426,10 +456,10 @@ export default function ExpenseForm() {
     problems.push(t("Every line needs an amount."));
   if (picking && items.some((i) => i.userIds.length === 0))
     problems.push(t("Every line needs at least one person on it."));
-  if (guests.some((name) => !items.some((item) => item.userIds.includes(guestKey(name)))))
+  if (guests.some((name) => name !== payingGuest && !items.some((item) => item.userIds.includes(guestKey(name)))))
     problems.push(t("Select at least one line for each guest or remove them."));
-  if (savedGuests.some((s) => s.guest_paid && (payerId !== existing.data?.payer_id || !guests.includes(s.guest_name))))
-    problems.push(t("Undo the guest payment before removing a paid guest or changing the payer."));
+  if (savedDirect.some((s) => s.guest_paid && (!samePayer || !items.some((item) => item.userIds.includes(shareKey(s))))))
+    problems.push(t("Undo the payment before removing a participant who paid or changing the payer."));
   const valid = problems.length === 0;
 
   /* ------------------------------------------------------------- render */
@@ -518,7 +548,7 @@ export default function ExpenseForm() {
             full
             className="sm:w-auto"
             loading={save.isPending}
-            disabled={!valid || scan.scanning || payment.isPending}
+            disabled={!valid || scan.scanning || changingPayment}
           >
             {t(editing ? "Save changes" : planId ? "Record purchase" : personal ? "Add personal expense" : "Add expense")}
           </Button>
@@ -663,19 +693,32 @@ export default function ExpenseForm() {
           </Field>
 
           {/* Side by side from 360px: both fit, and the amount moves up the screen. */}
-          <div className={cx("grid gap-4", !personal && "min-[360px]:grid-cols-2 min-[360px]:gap-3")}>
-            {!personal && <Field label={t("Who paid?")}>
+          <div className="grid gap-4 min-[360px]:grid-cols-2 min-[360px]:gap-3">
+            <Field label={t("Who paid?")}>
               {(id) => (
-                <Select id={id} value={payerId} onChange={(e) => setPayerId(e.target.value)}>
+                <Select id={id} value={addingGuest === "payer" ? "add-payer" : payerId}
+                  onChange={(event) => {
+                    if (event.target.value === "add-payer") {
+                      setAddingGuest("payer");
+                      return;
+                    }
+                    if (addingGuest === "payer") setAddingGuest(null);
+                    setPayerId(event.target.value);
+                    setExcludePayer(false);
+                  }}>
                   {members.map((m) => (
                     <option key={m.user_id} value={m.user_id}>
                       {m.display_name}
                       {m.user_id === user?.id ? t(" (you)") : ""}
                     </option>
                   ))}
+                  {guests.map((name) => (
+                    <option key={guestKey(name)} value={guestKey(name)}>{name} · {t("guest")}</option>
+                  ))}
+                  <option value="add-payer">+ {t("Add guest")}</option>
                 </Select>
               )}
-            </Field>}
+            </Field>
             <Field label={t("When?")}>
               {(id) => (
                 <Input id={id} type="date" value={spentAt} onChange={(e) => {
@@ -685,6 +728,27 @@ export default function ExpenseForm() {
               )}
             </Field>
           </div>
+          <GuestEditor names={guests} open={addingGuest} onOpen={setAddingGuest} payingGuest={payingGuest}
+            iPaid={payerId === user?.id} canLimit={members.length > 1 && guests.length === 0}
+            onAdd={(name, onlyPayer, include) => {
+              setGuests([...guests, name]);
+              if (addingGuest === "payer") {
+                setPayerId(guestKey(name));
+                setExcludePayer(!include);
+              }
+              if (onlyPayer) setSplitMember(payerId);
+              if (include) setItems((list) => includeGuest(list, name, onlyPayer ? payerId : undefined));
+            }}
+            onRemove={(name) => {
+              if (name === payingGuest) {
+                setPayerId(user!.id);
+                setExcludePayer(false);
+              }
+              setGuests(guests.filter((g) => g !== name));
+              if (guests.length === 1) setSplitMember(null);
+              setItems((list) => removeGuest(list, name, personal && guests.length === 1 ? user?.id : undefined));
+            }}
+          />
           <ShopPicker
             teamId={teamId}
             value={shopId}
@@ -719,19 +783,6 @@ export default function ExpenseForm() {
             {picking && <p className="text-[13px] text-muted">
               {t("Each line is split equally between the people highlighted on it. Turn someone off a line and they pay nothing towards it.")}
             </p>}
-            <GuestEditor names={guests} open={addingGuest} onOpen={setAddingGuest}
-              iPaid={payerId === user?.id} canLimit={members.length > 1 && guests.length === 0}
-              onAdd={(name, onlyPayer) => {
-                setGuests([...guests, name]);
-                if (onlyPayer) setPayerOnly(true);
-                setItems((list) => includeGuest(list, name, onlyPayer ? payerId : undefined));
-              }}
-              onRemove={(name) => {
-                setGuests(guests.filter((g) => g !== name));
-                if (guests.length === 1) setPayerOnly(false);
-                setItems((list) => removeGuest(list, name, personal && guests.length === 1 ? user?.id : undefined));
-              }}
-            />
 
             {items.length === 0 && (
               <p className="hatch rounded-control bg-surface-2 px-3 py-6 text-center text-sm text-muted">
@@ -834,52 +885,56 @@ export default function ExpenseForm() {
 
             {picking && itemPreview.size > 0 && (
               <ul className="flex flex-col divide-y divide-line rounded-control bg-surface-2 px-3">
-                {members
-                  .filter((m) => itemPreview.has(m.user_id) || (guests.length && m.user_id === user?.id))
-                  .map((member) => (
-                    <li key={member.user_id} className="flex items-center justify-between gap-3 py-2.5">
-                      <span className="truncate text-[13px] text-body">
-                        {guests.length && member.user_id === user?.id ? t("Your share") : member.display_name}
-                      </span>
-                      <Money
-                        minor={itemPreview.get(member.user_id) ?? 0}
-                        currency={currency}
-                        className="text-[13px]"
-                      />
-                    </li>
-                  ))}
-                {guests.map((name) => {
-                  const amount = itemPreview.get(guestKey(name));
-                  if (amount === undefined) return null;
-                  const saved = savedGuests.find((s) => s.guest_name === name);
-                  const samePayer = payerId === existing.data?.payer_id;
+                {receiptPeople(members, guests).map(({ id, name, guest }) => {
+                  const amount = itemPreview.get(id);
+                  const myShare = guests.length > 0 && id === user?.id;
+                  if (amount === undefined && !myShare) return null;
+                  const label = myShare ? t("Your share") : name;
+                  if (amount === undefined || id === payerId || (!guest && !payingGuest)) {
+                    return <li key={id} className="flex items-center justify-between gap-3 py-2.5 text-[13px]">
+                      <span className="truncate text-body">{label}{guest && ` · ${t("guest")}`}</span>
+                      <Money minor={amount ?? 0} currency={currency} />
+                    </li>;
+                  }
+                  const saved = savedDirect.find((s) => shareKey(s) === id);
                   const paid = samePayer ? saved?.guest_paid ?? 0 : 0;
-                  return <li key={guestKey(name)} className="py-2.5">
-                    <GuestBalance preview name={name} amount={amount} paid={paid}
+                  return <li key={id} className="py-2.5">
+                    <GuestBalance preview name={label} amount={amount} paid={paid} member={!guest} guestPayer={payingGuest}
                       mine={payerId === user?.id} currency={currency} />
                     {expenseId && saved && samePayer && saved.amount === amount && amount !== paid &&
-                      <Button type="button" className="mt-1" size="sm" variant="secondary"
-                        disabled={payment.isPending || save.isPending}
-                        onClick={() => payment.mutate({ expenseId, shareId: saved.id, paid: amount })}>
-                        {t("Mark settled")}
-                      </Button>}
+                      <div className="mt-1">
+                        <PaymentButton key={`${saved.id}-${paid}`} {...guestTransfer(name, savedPayerName, amount - paid)}
+                          currency={currency} receipt={existing.data?.title} disabled={changingPayment || save.isPending}
+                          loading={payment.isPending && payment.variables.shareId === saved.id}
+                          onConfirm={() => payment.mutate({ expenseId, shareId: saved.id, previous: paid, paid: amount })} />
+                      </div>}
                   </li>;
                 })}
               </ul>
             )}
-            {expenseId && savedGuests.filter((s) => s.guest_paid !== 0).map((guest) => (
-              <div key={guest.id} className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-muted">
+            {expenseId && savedDirect.map((share) => {
+              const last = recent.data?.find((row) => row.guest_share_id === share.id);
+              if (!share.guest_paid && !last) return null;
+              const name = "guest_name" in share ? share.guest_name : nameOf(share.user_id);
+              return <div key={share.id} className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-muted">
                 <span className="min-w-0 wrap-anywhere">
-                  {t("Already paid · {name}", { name: guest.guest_name })}{" "}
-                  <Money minor={guest.guest_paid} currency={currency} />
+                  {t("Already paid · {name}", { name })}{" "}
+                  <Money minor={share.guest_paid} currency={currency} />
                 </span>
-                <Button type="button" size="sm" variant="ghost" disabled={payment.isPending || save.isPending}
-                  onClick={() => payment.mutate({ expenseId, shareId: guest.id, paid: 0 })}>
-                  {t("Undo payment")}
-                </Button>
-              </div>
-            ))}
-            {payment.isError && <FormError message={t("Could not update the guest payment. Try again.")} />}
+                {last ? <UndoButton key={last.id} payment={last} currency={currency}
+                  disabled={changingPayment || save.isPending} loading={undo.isPending && undo.variables.id === last.id}
+                  onUndo={() => undo.mutate(last)} />
+                  : recent.isSuccess && !recent.isFetching && <PaymentButton action="reset"
+                    {...guestTransfer(name, savedPayerName, share.guest_paid)}
+                    currency={currency} receipt={existing.data?.title} disabled={changingPayment || save.isPending}
+                    onConfirm={() => payment.mutate({ expenseId, shareId: share.id, previous: share.guest_paid, paid: 0 })} />}
+              </div>;
+            })}
+            {savedDirect.length > 0 && recent.isError && <p role="alert" className="text-sm text-muted">
+              {t("Could not load recent payments.")}{" "}
+              <button type="button" className="underline" onClick={() => recent.refetch()}>{t("Try again")}</button>
+            </p>}
+            <PaymentError error={payment.error ?? undo.error} />
           </Card>
         </div>
 
@@ -905,6 +960,7 @@ export default function ExpenseForm() {
             type="button"
             variant="danger"
             className="mt-2 w-full sm:w-auto sm:self-start"
+            disabled={changingPayment}
             loading={remove.isPending}
             onClick={() => {
               if (window.confirm(t(personal ? "Delete this personal expense?" : "Delete this expense? Balances will be recalculated."))) {

@@ -27,6 +27,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
 )
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -355,13 +356,20 @@ class PlannedExpense(Base):
 
 class Expense(Base):
     __tablename__ = "expenses"
-    __table_args__ = (Index("ix_expense_team_date", "team_id", "spent_at"),)
+    __table_args__ = (
+        Index("ix_expense_team_date", "team_id", "spent_at"),
+        CheckConstraint(
+            "(payer_id IS NULL) <> (payer_guest_name IS NULL)", name="ck_expense_payer"
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
     team_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("teams.id", ondelete="CASCADE"), index=True
     )
-    payer_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    payer_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), index=True)
+    # A guest can cover the entire bill without consuming any of it.
+    payer_guest_name: Mapped[str | None] = mapped_column(String(80))
     created_by_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
     category_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("categories.id", ondelete="SET NULL")
@@ -386,7 +394,7 @@ class Expense(Base):
     )
 
     team: Mapped[Team] = relationship(back_populates="expenses")
-    payer: Mapped[User] = relationship(foreign_keys=[payer_id])
+    payer: Mapped[User | None] = relationship(foreign_keys=[payer_id])
     category: Mapped[Category | None] = relationship()
     shop: Mapped[Shop | None] = relationship()
     items: Mapped[list[ExpenseItem]] = relationship(
@@ -398,6 +406,11 @@ class Expense(Base):
         back_populates="expense", cascade="all, delete-orphan", order_by="ExpenseShare.position"
     )
     reactions: Mapped[list[ExpenseReaction]] = relationship(viewonly=True)
+
+    def is_direct_share(self, share: ExpenseShare) -> bool:
+        # Two members have no guest name. A guest paying for themselves has
+        # the same name on both sides. Neither creates a direct guest debt.
+        return share.guest_name != self.payer_guest_name
 
 
 class ExpenseItem(Base):
@@ -487,6 +500,7 @@ class ExpenseShare(_Participant, Base):
         UniqueConstraint("expense_id", "guest_name", name="uq_expense_guest"),
         CheckConstraint("(user_id IS NULL) <> (guest_name IS NULL)", name="ck_expense_participant"),
         CheckConstraint("guest_name IS NOT NULL OR guest_paid = 0", name="ck_guest_payment"),
+        CheckConstraint("user_id IS NOT NULL OR paid_to_guest = 0", name="ck_paid_to_guest"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
@@ -496,11 +510,41 @@ class ExpenseShare(_Participant, Base):
     # Signed amount already returned to the payer. If a receipt is corrected
     # later, the difference remains outstanding, including overpayments.
     guest_paid: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    # The reciprocal case: a member reimburses a guest. The two constraints
+    # above ensure at most one amount can be non-zero on any one share.
+    paid_to_guest: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     weight: Mapped[Decimal | None] = mapped_column(Numeric(10, 4))
     amount: Mapped[int] = mapped_column(BigInteger)
 
     expense: Mapped[Expense] = relationship(back_populates="shares")
     user: Mapped[User | None] = relationship()
+
+    @hybrid_property
+    def direct_paid(self) -> int:
+        return self.guest_paid + self.paid_to_guest
+
+
+class GuestPayment(Base):
+    """Undo history for a receipt-local payment involving a guest.
+
+    Editing replaces share IDs. The receipt and the consumer (member id or
+    guest name) identify the payment through a re-split.
+    """
+
+    __tablename__ = "guest_payments"
+    __table_args__ = (
+        Index("ix_guest_payments_receipt", "expense_id", "guest_name", "created_at"),
+        CheckConstraint("paid <> previous_paid", name="ck_guest_payment_change"),
+        CheckConstraint("(user_id IS NULL) <> (guest_name IS NULL)", name="ck_payment_participant"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=_uuid)
+    expense_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("expenses.id", ondelete="CASCADE"))
+    guest_name: Mapped[str | None] = mapped_column(String(80))
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    previous_paid: Mapped[int] = mapped_column(BigInteger)
+    paid: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class Settlement(Base):

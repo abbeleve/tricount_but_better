@@ -1,21 +1,13 @@
-import { useEffect, useState } from "react";
 import { BalanceMeter, CategoryBreakdown } from "./charts";
 import { GuestDebts } from "./GuestDebts";
-import { Button, Card, EmptyState, Money, Skeleton } from "./ui";
-import {
-  useBalances,
-  useCategoryTotals,
-  useDeleteSettlement,
-  useSettleUp,
-} from "../hooks/queries";
+import { PaymentButton, PaymentError, RecentPayments } from "./Payments";
+import { Card, EmptyState, Money, Skeleton } from "./ui";
+import { useBalances, useCategoryTotals, useSettleUp } from "../hooks/queries";
 import { useAuth } from "../hooks/useAuth";
 import { todayLocal } from "../lib/dates";
 import { formatMoney } from "../lib/money";
 import { pluralRu, useI18n } from "../lib/i18n";
-import type { Settlement, TeamDetail } from "../lib/types";
-
-/** How long "Undo" stays offered after marking a payment made. */
-const UNDO_MS = 8000;
+import type { TeamDetail } from "../lib/types";
 
 export function BalancesTab({ team }: { team: TeamDetail }) {
   const { t, language } = useI18n();
@@ -23,15 +15,6 @@ export function BalancesTab({ team }: { team: TeamDetail }) {
   const balances = useBalances(team.id);
   const totals = useCategoryTotals(team.id);
   const settle = useSettleUp(team.id);
-  const unsettle = useDeleteSettlement(team.id);
-  const [settling, setSettling] = useState<string | null>(null);
-  const [justSettled, setJustSettled] = useState<Settlement | null>(null);
-
-  useEffect(() => {
-    if (!justSettled) return;
-    const timer = setTimeout(() => setJustSettled(null), UNDO_MS);
-    return () => clearTimeout(timer);
-  }, [justSettled]);
 
   const nameOf = (id: string) =>
     team.members.find((m) => m.user_id === id)?.display_name ?? t("Someone");
@@ -84,70 +67,36 @@ export function BalancesTab({ team }: { team: TeamDetail }) {
               : t(transfers.length === 1 ? "{count} payment clears every debt in this team." : "{count} payments clear every debt in this team.", { count: transfers.length })}
         </p>
 
-        {justSettled && (
-          <div
-            role="status"
-            className="mb-3 flex items-center justify-between gap-3 rounded-control bg-surface-2 py-1.5 pl-3 pr-1.5"
-          >
-            <p className="min-w-0 text-[13px] text-body">
-              {t("{from} paid {to}", { from: subjectOf(justSettled.from_user_id), to: nameOf(justSettled.to_user_id) })}{" "}
-              <Money minor={justSettled.amount} currency={currency} className="text-[13px]" />
-            </p>
-            <Button
-              size="sm"
-              variant="ghost"
-              loading={unsettle.isPending}
-              onClick={() =>
-                unsettle.mutate(justSettled.id, { onSuccess: () => setJustSettled(null) })
-              }
-            >
-              {t("Undo")}
-            </Button>
-          </div>
-        )}
+        <PaymentError error={settle.error} />
 
         {everyoneSettled ? (
           !balances.data.guest_debts.length && <p className="py-2 text-sm text-muted">{t("Everyone is square. Nice.")}</p>
         ) : (
           <ul className="flex flex-col divide-y divide-line">
             {transfers.map((transfer) => {
-              const key = `${transfer.from_user_id}-${transfer.to_user_id}`;
-              const mine = transfer.from_user_id === user?.id;
+              const key = `${transfer.from_user_id}-${transfer.to_user_id}-${transfer.amount}`;
+              const from = subjectOf(transfer.from_user_id);
               return (
                 <li key={key} className="flex items-center gap-3 py-3 first:pt-0">
                   <div className="min-w-0 flex-1">
-                    <p className="text-sm text-body">
-                      <span className="font-medium">{subjectOf(transfer.from_user_id)}</span>
-                      <span className="text-muted"> {t(mine ? "pay" : "pays")} </span>
-                      <span className="font-medium">{nameOf(transfer.to_user_id)}</span>
+                    <p className="text-sm font-medium wrap-anywhere text-body">
+                      {transfer.to_user_id === user?.id
+                        ? t("{name} → you", { name: from })
+                        : `${from} → ${nameOf(transfer.to_user_id)}`}
                     </p>
                     <Money
                       minor={transfer.amount}
                       currency={currency}
-                      className="mt-0.5 block text-[15px] font-medium"
+                      className="mt-0.5 block text-[15px] font-medium wrap-anywhere"
                     />
                   </div>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    className="shrink-0"
-                    loading={settle.isPending && settling === key}
-                    onClick={() => {
-                      setSettling(key);
-                      settle.mutate(
-                        {
-                          from_user_id: transfer.from_user_id,
-                          to_user_id: transfer.to_user_id,
-                          amount: transfer.amount,
-                          settled_at: todayLocal(),
-                          note: t("Settled up"),
-                        },
-                        { onSuccess: setJustSettled },
-                      );
-                    }}
-                  >
-                    {t("Mark paid")}
-                  </Button>
+                  <PaymentButton from={nameOf(transfer.from_user_id)} to={nameOf(transfer.to_user_id)}
+                    amount={transfer.amount} currency={currency} disabled={settle.isPending}
+                    loading={settle.isPending && settle.variables.from_user_id === transfer.from_user_id
+                      && settle.variables.to_user_id === transfer.to_user_id}
+                    onConfirm={() => settle.mutate({
+                      ...transfer, settled_at: todayLocal(), note: t("Settled up"),
+                    })} />
                 </li>
               );
             })}
@@ -156,6 +105,7 @@ export function BalancesTab({ team }: { team: TeamDetail }) {
       </Card>
 
       <GuestDebts team={team} />
+      <RecentPayments team={team} />
 
       <Card className="p-4 sm:p-5">
         <h2 className="mb-4 text-sm font-semibold text-body">{t("Spending by category")}</h2>

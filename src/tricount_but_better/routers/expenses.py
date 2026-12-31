@@ -24,6 +24,7 @@ from ..models import (
     ExpenseReaction,
     ExpenseShare,
     ExpenseSource,
+    GuestPayment,
     Product,
     Receipt,
     Shop,
@@ -32,11 +33,13 @@ from ..models import (
     TeamMember,
 )
 from ..notifications import deliver_push, notify_expense_created
+from ..payments import payment_history, record_guest_payment
 from ..schemas import (
     ExpenseCreate,
     ExpenseGuestOut,
     ExpenseItemOut,
     ExpenseListOut,
+    ExpenseMemberOut,
     ExpenseOut,
     ExpenseUpdate,
     GuestPaymentIn,
@@ -90,6 +93,7 @@ def _serialise(
         total=expense.total,
         spent_at=expense.spent_at,
         payer_id=expense.payer_id,
+        payer_guest_name=expense.payer_guest_name,
         category_id=expense.category_id,
         shop_id=expense.shop_id,
         split_mode=expense.split_mode,
@@ -98,7 +102,9 @@ def _serialise(
         created_at=expense.created_at,
         reactions=_reactions(expense, member_id) if member_id else ReactionsOut(),
         shares=[
-            ExpenseGuestOut.model_validate(s) if s.guest_name else ShareOut.model_validate(s)
+            ExpenseGuestOut.model_validate(s)
+            if s.guest_name
+            else ExpenseMemberOut.model_validate(s)
             for s in expense.shares
         ],
         items=[
@@ -133,14 +139,16 @@ def _apply(
     """Validate a payload against team membership and write it onto ``expense``."""
     team = session.get(Team, team_id)
     owner = team.personal_owner_id if team else None
-    payer_id = owner or payload.payer_id
-    if payer_id not in member_ids:
+    # A private ledger still has only one possible member. A named guest is
+    # independent of its owner and need not be included in the split.
+    payer_id = (owner or payload.payer_id) if payload.payer_guest_name is None else None
+    if payer_id is not None and payer_id not in member_ids:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "the payer is not in this team")
 
     def weights(shares: list[ShareIn]) -> dict[Participant, Decimal]:
         # Older personal drafts may contain stale member ids. Keep forcing every
         # ordinary line to the owner. Guests can only split with that same owner.
-        if owner and all(s.guest_name is None for s in shares):
+        if owner and payload.payer_guest_name is None and all(s.guest_name is None for s in shares):
             return {owner: Decimal(1)}
         allowed = {owner} if owner else member_ids
         _reject_outsiders({s.user_id for s in shares if s.user_id is not None}, allowed)
@@ -181,6 +189,7 @@ def _apply(
     expense.note = payload.note
     expense.spent_at = payload.spent_at
     expense.payer_id = payer_id
+    expense.payer_guest_name = payload.payer_guest_name
     expense.category_id = payload.category_id
     expense.shop_id = payload.shop_id
 
@@ -293,6 +302,7 @@ def list_expenses(
             or_(
                 matches(Expense.title),
                 matches(Expense.note),
+                matches(Expense.payer_guest_name),
                 Expense.shares.any(matches(ExpenseShare.guest_name)),
             )
         )
@@ -373,19 +383,7 @@ def set_guest_payment(
 ) -> None:
     """Mark a direct payment or undo it, without creating a team settlement."""
     expense = _get(session, membership.team_id, expense_id, lock=True)
-    # A re-split replaces the share ids, so a stale click cannot pay a new debt.
-    changed = session.scalar(
-        update(ExpenseShare)
-        .where(
-            ExpenseShare.id == share_id,
-            ExpenseShare.expense_id == expense.id,
-            ExpenseShare.guest_name.is_not(None),
-        )
-        .values(guest_paid=payload.paid)
-        .returning(ExpenseShare.id)
-    )
-    if changed is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "guest share not found")
+    record_guest_payment(session, expense, share_id, payload)
     session.commit()
 
 
@@ -418,6 +416,14 @@ def set_reaction(
     return _reactions(expense, membership.id)
 
 
+def _payment_key(user_id: uuid.UUID | None, guest_name: str | None) -> Participant:
+    """Names are receipt-local and case insensitive; ids stay typed as UUIDs."""
+    if user_id is not None:
+        return user_id
+    assert guest_name is not None
+    return guest_name.casefold()
+
+
 @router.put("/{expense_id}", response_model=ExpenseOut)
 def update_expense(
     expense_id: uuid.UUID,
@@ -426,13 +432,20 @@ def update_expense(
     team: TeamDep,
     session: DbSession,
 ) -> ExpenseOut:
+    # Serialize edits with repayments before reading the amounts to preserve.
+    # SQLite ignores FOR UPDATE, so take its write lock before the re-split.
+    if session.get_bind().dialect.name == "sqlite":
+        session.execute(
+            update(Expense)
+            .where(Expense.id == expense_id, Expense.team_id == team.id)
+            .values(updated_at=Expense.updated_at)
+        )
     expense = _get(session, team.id, expense_id, lock=True)
-
-    payer = expense.payer_id
+    payer = _payment_key(expense.payer_id, expense.payer_guest_name)
     payments = {
-        s.guest_name.casefold(): s.guest_paid
+        _payment_key(s.user_id, s.guest_name): s
         for s in expense.shares
-        if s.guest_name and s.guest_paid
+        if expense.is_direct_share(s)
     }
     # Drop the old rows and flush the DELETEs before the new ones are inserted.
     # Without this the unit of work emits the INSERTs first and collides with
@@ -444,15 +457,27 @@ def update_expense(
     _apply(session, expense, payload, _member_ids(session, team.id), team.id)
     # Keep the actual cash returned even if the purchase amount was corrected.
     # Never silently transfer a payment to a different payer or drop it.
-    if payer == expense.payer_id:
+    if payer == _payment_key(expense.payer_id, expense.payer_guest_name):
         for share in expense.shares:
-            if share.guest_name:
-                share.guest_paid = payments.pop(share.guest_name.casefold(), 0)
-    if payments:
+            old = payments.pop(_payment_key(share.user_id, share.guest_name), None)
+            if old is None:
+                continue
+            share.guest_paid, share.paid_to_guest = old.guest_paid, old.paid_to_guest
+            if old.guest_name != share.guest_name:
+                session.execute(
+                    update(GuestPayment)
+                    .where(payment_history(old))
+                    .values(guest_name=share.guest_name)
+                )
+    if any(old.direct_paid for old in payments.values()):
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            "Undo the guest payment before removing a paid guest or changing the payer.",
+            "Undo the payment before removing a participant who paid or changing the payer.",
         )
+    # A final refund can bring the amount to zero. Earlier undo actions must
+    # never transfer to a different payer or a re-added participant.
+    for old in payments.values():
+        session.execute(delete(GuestPayment).where(payment_history(old)))
     session.flush()
     changes = track_prices(session, expense, payload)
     session.commit()

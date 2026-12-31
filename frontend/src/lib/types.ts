@@ -93,10 +93,11 @@ export interface GuestShare {
   weight: string | null;
 }
 
-export interface ExpenseGuest extends GuestShare {
+export type ExpenseShare = (MemberShare | GuestShare) & {
   id: string;
+  /** Signed amount this participant has returned in a direct guest payment. */
   guest_paid: number;
-}
+};
 
 export interface ExpenseItem {
   id: string;
@@ -126,14 +127,15 @@ export interface Expense {
   currency: string;
   total: number;
   spent_at: string;
-  payer_id: string;
+  payer_id: string | null;
+  payer_guest_name: string | null;
   category_id: string | null;
   shop_id: string | null;
   split_mode: SplitMode;
   source: ExpenseSource;
   receipt_id: string | null;
   created_at: string;
-  shares: (MemberShare | ExpenseGuest)[];
+  shares: ExpenseShare[];
   items: ExpenseItem[];
   reactions: ReactionSummary;
   /** Only on a save: receipt prices that differ from a shop's saved price. */
@@ -170,6 +172,7 @@ export interface PeopleSpending {
   currency: string;
   people: PersonSpending[];
   guests: DailySpending[];
+  guests_paid: DailySpending[];
 }
 
 export interface PlannedItem {
@@ -199,18 +202,17 @@ export interface Transfer {
   amount: number;
 }
 
-export interface GuestDebt {
+export type GuestDebt = ({ guest_name: string } | { user_id: string; user_name: string }) & {
   id: string;
-  guest_name: string;
   expense_id: string;
   title: string;
   spent_at: string;
-  payer_id: string;
+  payer_id: string | null;
   payer_name: string;
   guest_paid: number;
-  /** Positive when the guest owes the payer, negative for money owed back. */
+  /** Positive when the consumer owes the payer, negative for money owed back. */
   outstanding: number;
-}
+};
 
 export interface Balances {
   currency: string;
@@ -242,6 +244,19 @@ export interface Settlement {
   note: string;
   settled_at: string;
   created_at: string;
+}
+
+/** One server-verified payment that can still be reversed. */
+export interface RecentPayment {
+  id: string;
+  from_name: string;
+  to_name: string;
+  amount: number;
+  created_at: string;
+  undo_until: string;
+  expense_id: string | null;
+  expense_title: string | null;
+  guest_share_id: string | null;
 }
 
 export interface Invite {

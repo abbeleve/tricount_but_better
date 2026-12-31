@@ -233,6 +233,91 @@ def test_personal_ledger_migration_preserves_existing_teams_and_expenses(tmp_pat
     assert b"Remove personal ledgers" in error.value.stderr
 
 
+def test_guest_payment_history_migration_preserves_paid_amounts_without_inventing_dates(tmp_path):
+    database = tmp_path / "payment-history.db"
+    previous = "af492c8e21b6"
+    _alembic(database, "upgrade", previous)
+    with sqlite3.connect(database) as db:
+        db.execute(
+            "INSERT INTO expense_shares (id, expense_id, guest_name, amount, guest_paid)"
+            " VALUES (?, ?, 'Alex', 450, 320)",
+            (_id(), _id()),
+        )
+    _alembic(database, "upgrade", "head")
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT COUNT(*) FROM guest_payments").fetchone() == (0,)
+        assert db.execute("SELECT amount, guest_paid FROM expense_shares").fetchone() == (450, 320)
+    _alembic(database, "downgrade", previous)
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT amount, guest_paid FROM expense_shares").fetchone() == (450, 320)
+
+
+def test_guest_payers_migration_preserves_receipts_and_unexpired_payments(tmp_path):
+    database = tmp_path / "payers.db"
+    previous = "3ad03be4c2b9"
+    _alembic(database, "upgrade", previous)
+    user, expense, share, payment, line = (_id() for _ in range(5))
+    with sqlite3.connect(database) as db:
+        db.execute(
+            "INSERT INTO expenses (id, team_id, payer_id, created_by_id, title, note,"
+            " currency, total, spent_at, split_mode, source, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, 'Cafe', '', 'RUB', 500, '2026-12-30',"
+            " 'items', 'manual', '2026-12-30', '2026-12-30')",
+            (expense, _id(), user, user),
+        )
+        db.execute(
+            "INSERT INTO expense_items (id, expense_id, position, name, quantity, unit_price,"
+            " total, on_sale) VALUES (?, ?, 0, 'Tea', 1, 500, 500, 0)",
+            (line, expense),
+        )
+        db.execute(
+            "INSERT INTO expense_shares (id, expense_id, guest_name, amount, guest_paid)"
+            " VALUES (?, ?, 'Alex', 500, 500)",
+            (share, expense),
+        )
+        db.execute(
+            "INSERT INTO guest_payments"
+            " (id, expense_id, guest_name, previous_paid, paid, created_at)"
+            " VALUES (?, ?, 'Alex', 120, 500, '2026-12-30')",
+            (payment, expense),
+        )
+    _alembic(database, "upgrade", "head")
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT id, payer_id, payer_guest_name FROM expenses").fetchall() == [
+            (expense, user, None)
+        ]
+        assert db.execute("SELECT id, expense_id FROM expense_items").fetchall() == [
+            (line, expense)
+        ]
+        assert db.execute(
+            "SELECT id, guest_paid, paid_to_guest FROM expense_shares"
+        ).fetchall() == [(share, 500, 0)]
+        assert db.execute(
+            "SELECT id, guest_name, user_id, previous_paid, paid FROM guest_payments"
+        ).fetchall() == [(payment, "Alex", None, 120, 500)]
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("UPDATE expenses SET payer_id = NULL")
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("UPDATE expenses SET payer_guest_name = 'Tanya'")
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("UPDATE guest_payments SET user_id = ?", (user,))
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("UPDATE expense_shares SET paid_to_guest = 500")
+        db.execute("UPDATE expenses SET payer_id = NULL, payer_guest_name = 'Tanya'")
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        _alembic(database, "downgrade", previous)
+    assert b"Remove guest payers" in error.value.stderr
+    with sqlite3.connect(database) as db:
+        db.execute("UPDATE expenses SET payer_id = ?, payer_guest_name = NULL", (user,))
+    _alembic(database, "downgrade", previous)
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT id, payer_id FROM expenses").fetchall() == [(expense, user)]
+        assert db.execute("SELECT id, guest_paid FROM expense_shares").fetchall() == [(share, 500)]
+        assert db.execute("SELECT id, previous_paid, paid FROM guest_payments").fetchall() == [
+            (payment, 120, 500)
+        ]
+
+
 def test_guest_migration_preserves_original_shares_and_checks_participants(tmp_path):
     database = tmp_path / "guests.db"
     previous = "98c76dab140f"

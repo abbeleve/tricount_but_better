@@ -1,4 +1,4 @@
-import type { GuestShare, MemberShare } from "./types";
+import type { Expense, GuestShare, MemberShare } from "./types";
 
 // Drafts and line pickers use strings. Keep the two namespaces distinct even
 // when a guest has the same name as a member, or a name that looks like a UUID.
@@ -6,6 +6,40 @@ const PREFIX = "guest:";
 
 export function guestKey(name: string) {
   return PREFIX + name;
+}
+
+export function payerInput(key: string) {
+  return key.startsWith(PREFIX)
+    ? { payer_id: null, payer_guest_name: key.slice(PREFIX.length) }
+    : { payer_id: key, payer_guest_name: null };
+}
+
+export function payerKey(expense: Expense) {
+  return expense.payer_id ?? guestKey(expense.payer_guest_name!);
+}
+
+/** A payer who did not consume anything still belongs in the receipt editor. */
+export function receiptGuests(expense: Expense) {
+  const names = expense.shares.flatMap((s) => "guest_name" in s ? [s.guest_name] : []);
+  if (expense.payer_guest_name && !names.includes(expense.payer_guest_name)) {
+    names.push(expense.payer_guest_name);
+  }
+  return names;
+}
+
+export function directShares(expense: Expense) {
+  return expense.shares.filter((s) =>
+    "guest_name" in s ? s.guest_name !== expense.payer_guest_name : !!expense.payer_guest_name,
+  );
+}
+
+/** Positive amounts go to the payer. A refund or overpayment reverses the arrow. */
+export function guestTransfer(consumer: string, payer: string, difference: number) {
+  return {
+    from: difference > 0 ? consumer : payer,
+    to: difference > 0 ? payer : consumer,
+    amount: Math.abs(difference),
+  };
 }
 
 export function shareKey(share: MemberShare | GuestShare) {
